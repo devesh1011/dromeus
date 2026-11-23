@@ -180,7 +180,7 @@ def ensure_axl_binary(cache_root: Path) -> Path:
     return _validate_binary_cache(target, go, go_version)
 
 
-def _openssl() -> str:
+def openssl_binary() -> str:
     for candidate in (
         "/opt/homebrew/opt/openssl/bin/openssl",
         "/usr/local/opt/openssl/bin/openssl",
@@ -302,7 +302,7 @@ async def local_axl_cluster(
                     private_key = private_root / f"private-{index}.pem"
                     subprocess.run(
                         [
-                            _openssl(),
+                            openssl_binary(),
                             "genpkey",
                             "-algorithm",
                             "ed25519",

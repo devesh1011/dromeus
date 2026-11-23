@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import time
@@ -12,6 +11,7 @@ from typing import cast
 from urllib.request import urlopen
 
 import pytest
+from support.local_axl import openssl_binary
 from support.paths import REPO_ROOT
 from support.sample_manifest import manifest_data, write_checkpoint
 
@@ -232,7 +232,7 @@ def start_nodes(
 ) -> list[subprocess.Popen[str]]:
     processes: list[subprocess.Popen[str]] = []
     log_root.mkdir(exist_ok=True)
-    openssl = find_openssl()
+    openssl = openssl_binary()
     configs: list[dict[str, object]] = [
         {
             "PrivateKeyPath": str(root / "private-0.pem"),
@@ -293,17 +293,6 @@ def start_nodes(
             )
         )
     return processes
-
-
-def find_openssl() -> str:
-    for candidate in (
-        "/opt/homebrew/opt/openssl/bin/openssl",
-        "/usr/local/opt/openssl/bin/openssl",
-        shutil.which("openssl"),
-    ):
-        if candidate:
-            return candidate
-    raise RuntimeError("openssl binary not found")
 
 
 async def wait_for_topology(port: int) -> None:
