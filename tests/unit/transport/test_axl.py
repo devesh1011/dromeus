@@ -1,4 +1,9 @@
 import asyncio
+import socket
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from typing import Any, cast
 
 import pytest
 
@@ -9,6 +14,7 @@ from dromeus.transport.axl import (
     AXLTransport,
     matches_yggdrasil_sender,
 )
+from dromeus.transport.interface import ReceivedBytes, TransportError
 
 
 def test_yggdrasil_sender_identity_uses_known_bits_not_string_prefix() -> None:
@@ -81,17 +87,162 @@ def test_topology_returns_raw_axl_snapshot() -> None:
     assert asyncio.run(transport.topology()) == snapshot
 
 
-def test_recv_socket_timeout_is_an_empty_poll(
+class _Bridge(ThreadingHTTPServer):
+    """A local stand-in for the AXL bridge that counts TCP connections."""
+
+    def __init__(self, *, delay: float = 0.0, close_idle: bool = False) -> None:
+        self.connections = 0
+        self.polls = 0
+        self.queued: list[bytes] = []
+        self.delay = delay
+        self.close_idle = close_idle
+        super().__init__(("127.0.0.1", 0), _BridgeHandler)
+        Thread(target=self.serve_forever, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def get_request(self) -> tuple[socket.socket, Any]:
+        self.connections += 1
+        return super().get_request()
+
+
+class _BridgeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # keep-alive, like AXL's Go server
+
+    @property
+    def bridge(self) -> _Bridge:
+        return cast(_Bridge, self.server)
+
+    def do_GET(self) -> None:
+        time.sleep(self.bridge.delay)
+        if self.path == "/topology":
+            body = b'{"our_public_key": "local"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.bridge.queued:
+            body = self.bridge.queued.pop(0)
+            self.send_response(200)
+            self.send_header("X-From-Peer-Id", "peer")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.bridge.polls += 1
+            self.send_response(204)
+            self.end_headers()
+        # Close without telling the client, as a server dropping an idle
+        # keep-alive connection does.
+        self.close_connection = self.bridge.close_idle
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+def test_bridge_calls_reuse_one_connection() -> None:
+    """Polling `/recv` must not open a TCP connection per call."""
+    bridge = _Bridge()
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+
+        async def poll() -> None:
+            for _ in range(50):
+                assert await transport.recv(0) is None
+            await transport.send("peer", b"payload")
+            assert (await transport.topology())["our_public_key"] == "local"
+
+        asyncio.run(poll())
+        # One per executor thread that served a call, not one per call.
+        assert 1 <= bridge.connections <= 4
+    finally:
+        bridge.shutdown()
+
+
+def test_bridge_reconnects_when_an_idle_connection_was_closed() -> None:
+    bridge = _Bridge(close_idle=True)
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+
+        async def poll() -> None:
+            for _ in range(5):
+                assert await transport.recv(0) is None
+
+        asyncio.run(poll())
+    finally:
+        bridge.shutdown()
+
+
+def test_idle_recv_waits_between_polls() -> None:
+    """AXL answers an empty `/recv` at once; polling flat out burned a CPU core."""
+    bridge = _Bridge()
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+        time.sleep(0.1)  # past the active window: no message for a while
+        started = time.monotonic()
+        assert asyncio.run(transport.recv(0.5)) is None
+        assert time.monotonic() - started >= 0.5
+        # Pauses double from 1 ms to 20 ms: about 30 polls, not thousands.
+        assert bridge.polls <= 60
+    finally:
+        bridge.shutdown()
+
+
+def test_recv_returns_a_message_that_arrives_while_waiting() -> None:
+    bridge = _Bridge()
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+        transport._resolve_sender = lambda bridge_sender, payload=None: bridge_sender  # type: ignore[method-assign]
+
+        async def run() -> tuple[ReceivedBytes | None, float]:
+            receiving = asyncio.ensure_future(transport.recv(5.0))
+            await asyncio.sleep(0.2)  # long enough to reach the longest pause
+            bridge.queued.append(b"payload")
+            arrived = time.monotonic()
+            received = await receiving
+            return received, time.monotonic() - arrived
+
+        received, latency = asyncio.run(run())
+        assert received is not None and received.payload == b"payload"
+        assert latency < 0.1  # at most one longest pause, plus scheduling
+    finally:
+        bridge.shutdown()
+
+
+def test_bridge_timeouts_are_transport_errors_not_empty_polls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    transport = AXLTransport(AXLBridgeConfig(base_url="http://127.0.0.1:0"))
+    """AXL answers `/recv` at once, so a timeout may have cut off a message."""
+    monkeypatch.setattr("dromeus.transport.axl.BRIDGE_TIMEOUT_SECONDS", 0.05)
+    bridge = _Bridge(delay=0.3)
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+        with pytest.raises(TransportError, match="recv"):
+            asyncio.run(transport.recv(0.1))
+        with pytest.raises(TransportError, match="topology"):
+            asyncio.run(transport.topology())
+    finally:
+        bridge.shutdown()
 
-    def time_out(*_args: object, **_kwargs: object) -> None:
-        raise TimeoutError("timed out")
 
-    monkeypatch.setattr("dromeus.transport.axl.urlopen", time_out)
+def test_unreachable_bridge_is_a_transport_error() -> None:
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    transport = AXLTransport(AXLBridgeConfig(base_url=f"http://127.0.0.1:{port}"))
 
-    assert asyncio.run(transport.recv(0.1)) is None
+    with pytest.raises(TransportError, match="send"):
+        asyncio.run(transport.send("peer", b"payload"))
+    with pytest.raises(TransportError, match="recv"):
+        asyncio.run(transport.recv(0.1))
 
 
 def test_sender_resolution_uses_header_matching_claim_absent_from_topology(
