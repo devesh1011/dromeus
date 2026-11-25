@@ -405,3 +405,107 @@ def test_full_group_forms_inside_the_enrollment_window(tmp_path: Path) -> None:
     results = asyncio.run(scenario())
 
     assert len({result.manifest_hash for result in results}) == 1
+
+
+class _LosingFirstTransport(InMemoryTransport):
+    """Drops the first message of each chosen type to each destination."""
+
+    def __init__(
+        self, *, network: InMemoryNetwork, public_key: str, lose: set[MessageType]
+    ) -> None:
+        super().__init__(network=network, public_key=public_key)
+        self._lose = lose
+        self.lost: list[tuple[str, MessageType]] = []
+
+    async def send(self, destination: str, payload: bytes) -> None:
+        envelope = decode_envelope(
+            payload,
+            authenticated_sender=await self.local_public_key(),
+            participant_keys=None,
+            max_payload_bytes=len(payload),
+        )
+        key = (destination, envelope.message_type)
+        if envelope.message_type in self._lose and key not in self.lost:
+            self.lost.append(key)
+            return
+        await super().send(destination, payload)
+
+
+@pytest.mark.parametrize(
+    "lose",
+    [
+        {MessageType.JOIN_REQUEST},
+        {MessageType.JOIN_ACCEPTED},
+        {MessageType.MANIFEST_SEALED},
+        {MessageType.READY},
+        {MessageType.START},
+        {MessageType.START_ACK},
+        {
+            MessageType.JOIN_REQUEST,
+            MessageType.MANIFEST_SEALED,
+            MessageType.READY,
+            MessageType.START_ACK,
+        },
+    ],
+    ids=lambda lose: "+".join(sorted(str(kind) for kind in lose)),
+)
+def test_formation_survives_lost_control_messages(
+    tmp_path: Path, lose: set[MessageType]
+) -> None:
+    """AXL delivery is best-effort: every handshake step resends until answered."""
+    asyncio.run(_form_with_losses(tmp_path, lose))
+
+
+async def _form_with_losses(tmp_path: Path, lose: set[MessageType]) -> None:
+    manifest = SealedManifest.model_validate(manifest_data())
+    draft_data = manifest.model_dump(mode="python")
+    for field in (
+        "draft_hash",
+        "participants",
+        "initial_checkpoint_hash",
+        "tensor_schema",
+    ):
+        del draft_data[field]
+    draft_data["transport"]["max_retries"] = 1
+    draft_data["transport"]["retry_timeout_seconds"] = 0.05
+    draft = DraftRunSpec.model_validate(draft_data)
+    network = InMemoryNetwork()
+    transports = [
+        _LosingFirstTransport(network=network, public_key=f"peer-{index}", lose=lose)
+        for index in range(draft.participant_count)
+    ]
+    nodes = [
+        NodeRuntime(
+            transport=transport,
+            draft=draft,
+            environment=manifest.environment,
+            dataset=manifest.dataset,
+            artifact_root=tmp_path / f"artifacts-{index}",
+        )
+        for index, transport in enumerate(transports)
+    ]
+    checkpoint = tmp_path / "checkpoint.safetensors"
+    write_checkpoint(checkpoint)
+    invitation = create_invitation(
+        draft=draft,
+        initiator_public_key="peer-0",
+        bootstrap_uri="axl://bootstrap",
+    )
+    tasks = [
+        asyncio.create_task(
+            nodes[0].initiate(
+                bootstrap_uri="axl://bootstrap",
+                checkpoint_path=checkpoint,
+                tensor_schema=manifest.tensor_schema,
+            )
+        ),
+        *(asyncio.create_task(node.join(invitation=invitation)) for node in nodes[1:]),
+    ]
+    try:
+        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=10.0)
+        assert len({result.manifest_hash for result in results}) == 1
+        assert all(node.state is NodeState.READY for node in nodes)
+        assert any(transport.lost for transport in transports)
+    finally:
+        for node in nodes:
+            await node.stop()

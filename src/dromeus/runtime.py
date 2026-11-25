@@ -789,6 +789,10 @@ class NodeRuntime:
             except TimeoutError:
                 continue
             if envelope.message_type is not MessageType.RUN_FAILED:
+                try:
+                    await self._formation.answer_late_control(envelope)
+                except Exception:
+                    pass  # best-effort: a late formation message is never fatal
                 continue
             try:
                 failure = decode_run_failure(envelope.payload)
