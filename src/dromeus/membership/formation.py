@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,7 +44,7 @@ from dromeus.transport.envelope_sender import UNSEALED_MANIFEST_HASH, EnvelopeSe
 from dromeus.transport.interface import AsyncTransport
 from dromeus.transport.outbound_scheduler import OutboundScheduler, Priority
 from dromeus.transport.receiver import MessageChannel, Receiver, ReceiverPolicy
-from dromeus.transport.transfer import TransferManager
+from dromeus.transport.transfer import TransferError, TransferManager
 
 
 class ReadyValidationError(FormationError, ValueError):
@@ -178,6 +180,10 @@ class FormationProtocol:
         self._transfer_manager: TransferManager | None = None
         self._sealed_sender: EnvelopeSender | None = None
         self._formation_complete = False
+        self._message_numbers = itertools.count()
+        # A participant's own key, initiator and manifest hash, to re-acknowledge
+        # a START the initiator resends after this node has left formation.
+        self._started: tuple[PublicKey, PublicKey, Sha256] | None = None
 
     @property
     def services(self) -> FormationServices:
@@ -243,14 +249,10 @@ class FormationProtocol:
             )
             if join.draft_hash != invitation.draft_hash:
                 continue
-            if envelope.sender_public_key in participant_keys:
-                continue
+            # A repeated request means our acceptance was lost: accept again.
             participant_keys.add(envelope.sender_public_key)
-            await self._send_control(
-                destination=envelope.sender_public_key,
-                message_type=MessageType.JOIN_ACCEPTED,
-                message_id=f"join-accepted-{len(participant_keys)}",
-                payload=encode_message(JoinAccepted(draft_hash=invitation.draft_hash)),
+            await self._send_join_accepted(
+                envelope.sender_public_key, invitation.draft_hash
             )
         checkpoint_hash = file_sha256(checkpoint_path)
         manifest = seal_manifest(
@@ -264,17 +266,20 @@ class FormationProtocol:
             participant_keys=frozenset(participant_keys),
             manifest_hash=manifest_hash,
         )
-        await self._broadcast_manifest(manifest, participant_keys - {local_key})
+        peers = participant_keys - {local_key}
+        deadline = self._deadline()
+        await self._broadcast_manifest(manifest, peers)
         transfer = await self._create_transfer_manager(
             local_key, manifest, manifest_hash
         )
-        for peer in participant_keys - {local_key}:
-            await transfer.send_artifact(
-                destination=peer,
-                artifact_name="initial-checkpoint",
-                artifact_path=checkpoint_path,
-                codec_id=self._draft.codec_id,
+        for peer in sorted(peers):
+            await self._send_checkpoint(
+                transfer,
+                peer,
+                manifest=manifest,
+                checkpoint_path=checkpoint_path,
                 tensor_schema=tensor_schema,
+                deadline=deadline,
             )
         validate_ready(
             manifest=manifest,
@@ -285,8 +290,20 @@ class FormationProtocol:
             local_tensor_schema=self._local_tensor_schema,
         )
         ready_keys = {local_key}
+        deadline = self._deadline()
         while len(ready_keys) < len(manifest.participants):
-            envelope = await self._next_control()
+            envelope = await self._poll_control(deadline)
+            if envelope is None:
+                continue  # participants resend READY until they hear START
+            if (
+                envelope.message_type is MessageType.JOIN_REQUEST
+                and envelope.sender_public_key in peers
+            ):
+                await self._send_join_accepted(
+                    envelope.sender_public_key, invitation.draft_hash
+                )
+                await self._send_manifest(manifest, envelope.sender_public_key)
+                continue
             if envelope.message_type is not MessageType.READY:
                 continue
             ready = decode_message(
@@ -297,17 +314,22 @@ class FormationProtocol:
             if ready.manifest_hash != manifest_hash:
                 continue
             ready_keys.add(envelope.sender_public_key)
-        for peer in participant_keys - {local_key}:
-            await self._send_control(
-                destination=peer,
-                message_type=MessageType.START,
-                message_id=f"start-{peer[:8]}",
-                payload=encode_message(StartMessage(manifest_hash=manifest_hash)),
-                manifest_hash=manifest_hash,
-            )
+        for peer in sorted(peers):
+            await self._send_start(peer, manifest_hash)
         started_keys = {local_key}
+        deadline = self._deadline()
         while len(started_keys) < len(manifest.participants):
-            envelope = await self._next_control()
+            envelope = await self._poll_control(deadline)
+            if envelope is None:
+                for peer in sorted(peers - started_keys):
+                    await self._send_start(peer, manifest_hash)
+                continue
+            if (
+                envelope.message_type is MessageType.READY
+                and envelope.sender_public_key in peers - started_keys
+            ):
+                await self._send_start(envelope.sender_public_key, manifest_hash)
+                continue
             if envelope.message_type is not MessageType.START_ACK:
                 continue
             start = decode_message(
@@ -353,25 +375,36 @@ class FormationProtocol:
             role="participant",
             sink=self._event_sink,
         )
-        await self._send_control(
-            destination=invitation.initiator_public_key,
-            message_type=MessageType.JOIN_REQUEST,
-            message_id=f"join-{local_key[:8]}",
-            payload=encode_message(JoinRequest(draft_hash=invitation.draft_hash)),
-        )
+        initiator = invitation.initiator_public_key
+
+        async def request_to_join() -> None:
+            await self._send_control(
+                destination=initiator,
+                message_type=MessageType.JOIN_REQUEST,
+                message_id=self._message_id(f"join-{local_key[:8]}"),
+                payload=encode_message(JoinRequest(draft_hash=invitation.draft_hash)),
+            )
+
+        await request_to_join()
         accepted = False
         manifest: SealedManifest | None = None
         manifest_hash: Sha256 | None = None
+        deadline = self._deadline()
         while manifest is None:
-            envelope = await self._next_control()
+            envelope = await self._poll_control(deadline)
+            if envelope is None:
+                if not accepted:
+                    await request_to_join()  # the request or its answer was lost
+                continue
             if envelope.message_type is MessageType.JOIN_ACCEPTED:
                 join = decode_message(
                     envelope.payload,
                     JoinAccepted,
                     max_bytes=self._transport_limits.max_payload_bytes,
                 )
-                if join.draft_hash == invitation.draft_hash:
+                if join.draft_hash == invitation.draft_hash and not accepted:
                     accepted = True
+                    deadline = self._deadline()  # now wait for the group to fill
                 continue
             if envelope.message_type is not MessageType.MANIFEST_SEALED:
                 continue
@@ -383,8 +416,6 @@ class FormationProtocol:
             except ValueError as error:
                 raise FormationError(str(error)) from error
             manifest_hash = canonical_hash(manifest)
-        if not accepted:
-            raise FormationError("initiator never accepted join request")
         if local_key not in {
             participant.public_key for participant in manifest.participants
         }:
@@ -413,16 +444,28 @@ class FormationProtocol:
             checkpoint_hash=checkpoint.sha256,
             local_tensor_schema=self._local_tensor_schema,
         )
-        await self._send_control(
-            destination=invitation.initiator_public_key,
-            message_type=MessageType.READY,
-            message_id=f"ready-{local_key[:8]}",
-            payload=encode_message(ReadyMessage(manifest_hash=manifest_hash)),
-            manifest_hash=manifest_hash,
-        )
+        sealed_hash = manifest_hash
+
+        async def report_ready() -> None:
+            await self._send_control(
+                destination=initiator,
+                message_type=MessageType.READY,
+                message_id=self._message_id(f"ready-{local_key[:8]}"),
+                payload=encode_message(ReadyMessage(manifest_hash=sealed_hash)),
+                manifest_hash=sealed_hash,
+            )
+
+        await report_ready()
+        deadline = self._deadline()
         while True:
-            envelope = await self._next_control()
-            if envelope.message_type is not MessageType.START:
+            envelope = await self._poll_control(deadline)
+            if envelope is None:
+                await report_ready()  # READY or the START answering it was lost
+                continue
+            if (
+                envelope.message_type is not MessageType.START
+                or envelope.sender_public_key != initiator
+            ):
                 continue
             start = decode_message(
                 envelope.payload,
@@ -432,13 +475,8 @@ class FormationProtocol:
             if start.manifest_hash != manifest_hash:
                 continue
             break
-        await self._send_control(
-            destination=invitation.initiator_public_key,
-            message_type=MessageType.START_ACK,
-            message_id=f"start-ack-{local_key[:8]}",
-            payload=encode_message(StartMessage(manifest_hash=manifest_hash)),
-            manifest_hash=manifest_hash,
-        )
+        self._started = (local_key, initiator, manifest_hash)
+        await self._send_start_ack()
         transfer.claim_receipt(checkpoint)
         result = FormationResult(
             manifest=manifest,
@@ -455,19 +493,132 @@ class FormationProtocol:
         self._formation_complete = True
         return result
 
+    async def answer_late_control(self, envelope: Envelope) -> None:
+        """Answer a formation message that arrives after formation completed.
+
+        The initiator resends START until every participant acknowledges it. A
+        participant whose acknowledgement was lost has already started training,
+        so the runtime hands such a START back here to acknowledge it again.
+        """
+        if (
+            self._started is None
+            or envelope.message_type is not MessageType.START
+            or envelope.sender_public_key != self._started[1]
+        ):
+            return
+        start = decode_message(
+            envelope.payload,
+            StartMessage,
+            max_bytes=self._transport_limits.max_payload_bytes,
+        )
+        if start.manifest_hash == self._started[2]:
+            await self._send_start_ack()
+
     async def _broadcast_manifest(
         self, manifest: SealedManifest, peers: set[PublicKey]
     ) -> None:
-        payload = canonical_json(manifest)
-        manifest_hash = canonical_hash(manifest)
-        for peer in peers:
-            await self._send_control(
-                destination=peer,
-                message_type=MessageType.MANIFEST_SEALED,
-                message_id=f"manifest-{peer[:8]}",
-                payload=payload,
-                manifest_hash=manifest_hash,
+        for peer in sorted(peers):
+            await self._send_manifest(manifest, peer)
+
+    async def _send_manifest(self, manifest: SealedManifest, peer: PublicKey) -> None:
+        await self._send_control(
+            destination=peer,
+            message_type=MessageType.MANIFEST_SEALED,
+            message_id=self._message_id(f"manifest-{peer[:8]}"),
+            payload=canonical_json(manifest),
+            manifest_hash=canonical_hash(manifest),
+        )
+
+    async def _send_checkpoint(
+        self,
+        transfer: TransferManager,
+        peer: PublicKey,
+        *,
+        manifest: SealedManifest,
+        checkpoint_path: Path,
+        tensor_schema: TensorSchema,
+        deadline: float,
+    ) -> None:
+        """Deliver the initial checkpoint, resending the manifest if it fails.
+
+        A participant can receive the checkpoint only once it has the sealed
+        manifest, so a failed transfer usually means the manifest was lost.
+        """
+        while True:
+            try:
+                await transfer.send_artifact(
+                    destination=peer,
+                    artifact_name="initial-checkpoint",
+                    artifact_path=checkpoint_path,
+                    codec_id=self._draft.codec_id,
+                    tensor_schema=tensor_schema,
+                )
+                return
+            except TransferError as error:
+                if time.monotonic() >= deadline:
+                    self._fail_formation(
+                        f"could not deliver the initial checkpoint to {peer[:8]}",
+                        error,
+                    )
+            await self._send_manifest(manifest, peer)
+
+    async def _send_join_accepted(self, peer: PublicKey, draft_hash: Sha256) -> None:
+        await self._send_control(
+            destination=peer,
+            message_type=MessageType.JOIN_ACCEPTED,
+            message_id=self._message_id(f"join-accepted-{peer[:8]}"),
+            payload=encode_message(JoinAccepted(draft_hash=draft_hash)),
+        )
+
+    async def _send_start(self, peer: PublicKey, manifest_hash: Sha256) -> None:
+        await self._send_control(
+            destination=peer,
+            message_type=MessageType.START,
+            message_id=self._message_id(f"start-{peer[:8]}"),
+            payload=encode_message(StartMessage(manifest_hash=manifest_hash)),
+            manifest_hash=manifest_hash,
+        )
+
+    async def _send_start_ack(self) -> None:
+        assert self._started is not None
+        local_key, initiator, manifest_hash = self._started
+        await self._send_control(
+            destination=initiator,
+            message_type=MessageType.START_ACK,
+            message_id=self._message_id(f"start-ack-{local_key[:8]}"),
+            payload=encode_message(StartMessage(manifest_hash=manifest_hash)),
+            manifest_hash=manifest_hash,
+        )
+
+    def _message_id(self, prefix: str) -> MessageId:
+        """A fresh id: a resent message must not be dropped as a replay.
+
+        Receivers drop repeated ids from any sender, so every prefix names the
+        sending or receiving node's key.
+        """
+        return f"{prefix}-{next(self._message_numbers)}"
+
+    def _deadline(self) -> float:
+        return time.monotonic() + self._formation_timeout_seconds
+
+    async def _poll_control(self, deadline: float) -> Envelope | None:
+        """The next control message, or None after a resend interval without one.
+
+        AXL delivery is best-effort, so each formation step resends its message
+        at this interval until the reply it waits for arrives.
+        """
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            self._fail_formation("formation control deadline exceeded")
+        try:
+            return await self._receiver.receive(
+                MessageChannel.CONTROL,
+                timeout_seconds=min(
+                    remaining, self._transport_limits.retry_timeout_seconds
+                ),
             )
+        except TimeoutError:
+            return None
 
     async def _create_transfer_manager(
         self,
