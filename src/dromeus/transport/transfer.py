@@ -269,6 +269,9 @@ class TransferManager:
         self._completed_queue: asyncio.Queue[ArtifactReceipt] = asyncio.Queue(
             maxsize=64
         )
+        # Completed artifacts that arrived ahead of the consumer asking for them,
+        # such as a peer's next-round update while this node finishes a round.
+        self._held: list[ArtifactReceipt] = []
         self._discarded_round_transfers: set[tuple[PublicKey, RoundId]] = set()
         self._ack_waiters: dict[tuple[TransferId, int], asyncio.Future[ChunkAck]] = {}
         self._stop = asyncio.Event()
@@ -310,6 +313,7 @@ class TransferManager:
             await asyncio.to_thread(self._artifact_store.abort, transfer_id)
         self._completed.clear()
         self._finished.clear()
+        self._held.clear()
         while True:
             try:
                 self._completed_queue.get_nowait()
@@ -475,10 +479,34 @@ class TransferManager:
                 return retry_count
             raise TransferError("chunk acknowledgement retries exhausted")
 
-    async def next_artifact(self, *, timeout_seconds: float) -> ArtifactReceipt:
+    async def next_artifact(
+        self,
+        *,
+        timeout_seconds: float,
+        sender: PublicKey | None = None,
+        round_id: RoundId | None = None,
+    ) -> ArtifactReceipt:
+        """The next completed artifact, in arrival order.
+
+        With `sender` or `round_id`, only a matching artifact is returned; others
+        are held, in order, for a later call that asks for them. Peers progress
+        independently, so a peer's next-round update can arrive mid-round.
+        """
+
+        def wanted(receipt: ArtifactReceipt) -> bool:
+            return (sender is None or receipt.sender_public_key == sender) and (
+                round_id is None or receipt.round_id == round_id
+            )
+
+        for index, held in enumerate(self._held):
+            if wanted(held):
+                del self._held[index]
+                return held
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
         while True:
             receipt = await asyncio.wait_for(
-                self._completed_queue.get(), timeout=timeout_seconds
+                self._completed_queue.get(), timeout=max(0.0, deadline - loop.time())
             )
             if (
                 receipt.round_id is not None
@@ -487,7 +515,9 @@ class TransferManager:
             ):
                 await self.release_receipt(receipt)
                 continue
-            return receipt
+            if wanted(receipt):
+                return receipt
+            self._held.append(receipt)
 
     async def release_receipt(self, receipt: ArtifactReceipt) -> None:
         """Remove one materialized receipt and its artifact."""
@@ -499,6 +529,9 @@ class TransferManager:
         completed = self._completed.pop(receipt.transfer_id, None)
         if completed is not None:
             self._artifact_store.claim(receipt.transfer_id)
+        self._held = [
+            held for held in self._held if held.transfer_id != receipt.transfer_id
+        ]
         retained: list[ArtifactReceipt] = []
         while True:
             try:

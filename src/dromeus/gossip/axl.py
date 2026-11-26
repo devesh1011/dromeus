@@ -302,13 +302,9 @@ class AXLPairTransport:
     async def _next_peer_receipt(
         self, *, peer: PublicKey, round_id: RoundId
     ) -> ArtifactReceipt:
-        receipt = await self._transfer_manager.next_artifact(
-            timeout_seconds=self._timeout_seconds
+        return await self._transfer_manager.next_artifact(
+            timeout_seconds=self._timeout_seconds, sender=peer, round_id=round_id
         )
-        if receipt.sender_public_key != peer or receipt.round_id != round_id:
-            await self._transfer_manager.release_receipt(receipt)
-            raise PairCommitError("received unexpected peer update artifact")
-        return receipt
 
     def _validate_bundle(
         self,
