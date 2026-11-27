@@ -43,7 +43,7 @@ class NodeReady:
 @dataclass(frozen=True, slots=True)
 class RoundCommitted:
     round_id: int
-    peer_id: str
+    peer_id: str | None  # None: the node sat out the round
     local_loss: float | None
     metrics: dict[str, float]
     round_seconds: float
@@ -211,7 +211,7 @@ def _round_committed(record: Mapping[str, object]) -> RoundCommitted:
         round_seconds += _float(record, key)
     return RoundCommitted(
         round_id=_int(record, "round_id"),
-        peer_id=_str(record, "peer_id"),
+        peer_id=_optional_str(record, "peer_id"),
         local_loss=_optional_float(record, "local_loss"),
         metrics=_metrics(record, "evaluation_metrics"),
         round_seconds=round_seconds,
@@ -224,6 +224,12 @@ def _str(record: Mapping[str, object], key: str) -> str:
     if not isinstance(value, str):
         raise _Malformed(key)
     return value
+
+
+def _optional_str(record: Mapping[str, object], key: str) -> str | None:
+    if record.get(key) is None:
+        return None
+    return _str(record, key)
 
 
 def _int(record: Mapping[str, object], key: str) -> int:

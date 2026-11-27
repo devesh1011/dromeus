@@ -100,6 +100,8 @@ class GossipAlgorithm(Protocol):
 
     def peer_apply(self, peer_update: AlgorithmUpdate) -> AlgorithmSnapshot: ...
 
+    def solo_apply(self) -> AlgorithmSnapshot: ...
+
     def release_bundle(self, bundle: UpdateBundle) -> None: ...
 
     def checkpoint_tensors(self) -> dict[str, np.ndarray]: ...
@@ -136,15 +138,22 @@ class PairTransport(Protocol):
         state_checksum: str,
     ) -> None: ...
 
+    async def finish_solo_round(self, *, round_id: RoundId) -> None:
+        """Move on from a round this node sat out, as a pair commit would."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class RoundCommit:
-    """Evidence passed to the atomic persistence seam after peer validation."""
+    """Evidence passed to the atomic persistence seam after peer validation.
+
+    A round this node sat out has no peer and no bundles: nothing was exchanged.
+    """
 
     round_id: RoundId
-    peer_public_key: PublicKey
-    local_bundle_digest: str
-    peer_bundle_digest: str
+    peer_public_key: PublicKey | None  # None: this node sat out the round
+    local_bundle_digest: str | None
+    peer_bundle_digest: str | None
     state_checksum: str
     local_loss: float | None = None
     error_feedback_residual_l2_norm: float | None = None

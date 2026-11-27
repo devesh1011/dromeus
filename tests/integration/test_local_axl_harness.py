@@ -11,7 +11,7 @@ import pytest
 from support.local_axl import AXL_SKIP_REASON, axl_binary, local_axl_cluster
 
 
-@pytest.mark.parametrize("node_count", (0, 1, 3, 5, True))
+@pytest.mark.parametrize("node_count", (0, 1, 3, 17, True))
 def test_local_axl_rejects_invalid_node_count(tmp_path: Path, node_count: int) -> None:
     async def run() -> None:
         with pytest.raises(ValueError, match="node_count"):

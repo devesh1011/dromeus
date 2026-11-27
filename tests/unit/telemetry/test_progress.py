@@ -117,6 +117,17 @@ def test_parse_round_metrics_sums_timing_and_keeps_fields() -> None:
     assert item.encoded_bytes == 4096
 
 
+def test_parse_round_metrics_without_a_peer_is_a_round_sat_out() -> None:
+    record = _round_record(peer_id=None, encoded_artifact_bytes=None)
+    assert "peer_id" not in record
+
+    item = parse_progress(record)
+
+    assert isinstance(item, RoundCommitted)
+    assert item.peer_id is None
+    assert item.encoded_bytes is None
+
+
 def test_parse_round_metrics_allows_absent_loss_and_bytes() -> None:
     record = _round_record(local_loss=None, encoded_artifact_bytes=None)
     item = parse_progress(record)
@@ -198,7 +209,6 @@ def test_parse_run_failed_from_run_or_formation_failure() -> None:
             {**_round_record(), "encoded_artifact_bytes": "4096"},
             id="bytes-string",
         ),
-        pytest.param({**_round_record(), "peer_id": None}, id="round-null-peer"),
         pytest.param({**_round_record(), "round_id": None}, id="round-null-id"),
         pytest.param(
             event_record("node_complete", run_id=RUN_ID, committed_rounds="3"),

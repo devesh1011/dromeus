@@ -270,8 +270,8 @@ async def local_axl_cluster(
     *, binary: Path, log_root: Path, node_count: int = 4
 ) -> AsyncGenerator[tuple[LocalAXLNode, ...]]:
     """Start isolated full-mesh AXL processes and always remove their private keys."""
-    if type(node_count) is not int or node_count not in (4, 8, 16):
-        raise ValueError("node_count must be 4, 8, or 16")
+    if type(node_count) is not int or not 4 <= node_count <= 16:
+        raise ValueError("node_count must be between 4 and 16")
     binary = binary.resolve()
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise ValueError("binary must be an executable AXL node")

@@ -153,6 +153,9 @@ class InMemoryPairTransport:
         self.local = local
         self.channel = channel
 
+    async def finish_solo_round(self, *, round_id: int) -> None:
+        return None
+
     async def exchange_update(
         self,
         *,
@@ -217,6 +220,9 @@ class HangingPairTransport(InMemoryPairTransport):
 class StaticPairTransport:
     def __init__(self, peer_bundle: UpdateBundle) -> None:
         self.peer_bundle = peer_bundle
+
+    async def finish_solo_round(self, *, round_id: int) -> None:
+        return None
 
     async def exchange_update(
         self,

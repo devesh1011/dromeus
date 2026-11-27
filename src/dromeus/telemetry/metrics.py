@@ -23,7 +23,7 @@ class RoundTiming:
     """Timing and scalar metrics captured for one committed local round."""
 
     round_id: int
-    peer_id: str
+    peer_id: str | None  # None: this node sat out the round
     local_compute_seconds: float
     peer_wait_seconds: float
     transfer_seconds: float
@@ -41,7 +41,7 @@ class RoundTiming:
     def __post_init__(self) -> None:
         if self.round_id < 0:
             raise ValueError("round_id must be non-negative")
-        if not self.peer_id:
+        if self.peer_id == "":
             raise ValueError("peer_id must not be empty")
         durations = (
             self.local_compute_seconds,

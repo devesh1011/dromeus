@@ -218,17 +218,63 @@ class NoLoCoAlgorithm:
         local_slow = self._local_artifacts["slow_weights"]
         peer_gradient = peer_update.artifacts["outer_gradient"]
         peer_slow = peer_update.artifacts["slow_weights"]
-        next_momentum: dict[str, np.ndarray] = {}
-        next_slow: dict[str, np.ndarray] = {}
-        for name in self._slow_weights:
-            momentum = (
-                np.float32(self.config.alpha) * self._outer_momentum[name]
-                - np.float32(self.config.beta / 2.0)
-                * (local_gradient[name] + peer_gradient[name])
-                - np.float32(self.config.gamma / 2.0)
-                * (local_slow[name] - peer_slow[name])
+        return self._apply_momentum(
+            {
+                name: (
+                    np.float32(self.config.alpha) * self._outer_momentum[name]
+                    - np.float32(self.config.beta / 2.0)
+                    * (local_gradient[name] + peer_gradient[name])
+                    - np.float32(self.config.gamma / 2.0)
+                    * (local_slow[name] - peer_slow[name])
+                ).astype(np.float32)
+                for name in self._slow_weights
+            }
+        )
+
+    def solo_apply(self) -> AlgorithmSnapshot:
+        """Apply the outer step alone, for a round this node sits out.
+
+        This is `peer_apply` with this node as its own peer: the mean outer
+        gradient is its own and the slow-weight correction is zero. Nothing is
+        sent, so the full outer gradient applies, including any error-feedback
+        residual carried from earlier compressed rounds, and the residual resets.
+        """
+        if self._phase != "post-local":
+            raise RuntimeError("solo outer step requires completed local training")
+        fast_weights = self.trainer.weights()
+        self._validate_tensors(fast_weights)
+        gradient = {
+            name: (
+                self._slow_weights[name].astype(np.float32)
+                - fast_weights[name].astype(np.float32)
+                + self._error_feedback_residual[name]
             ).astype(np.float32)
-            next_momentum[name] = momentum
+            for name in self._slow_weights
+        }
+        self._local_artifacts = {
+            "outer_gradient": self._copy_tensors(gradient),
+            "slow_weights": self._copy_tensors(self._slow_weights),
+        }
+        self._error_feedback_residual = {
+            name: np.zeros_like(value, dtype=np.float32)
+            for name, value in self._slow_weights.items()
+        }
+        return self._apply_momentum(
+            {
+                name: (
+                    np.float32(self.config.alpha) * self._outer_momentum[name]
+                    - np.float32(self.config.beta) * gradient[name]
+                ).astype(np.float32)
+                for name in self._slow_weights
+            }
+        )
+
+    def _apply_momentum(
+        self, next_momentum: dict[str, np.ndarray]
+    ) -> AlgorithmSnapshot:
+        """Finish an outer step: `phi = phi + m` with the step's new momentum."""
+        next_slow: dict[str, np.ndarray] = {}
+        for name, momentum in next_momentum.items():
             next_slow[name] = (
                 self._slow_weights[name].astype(np.float32) + momentum
             ).astype(np.float32)

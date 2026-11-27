@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import inspect
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from typing import TypeVar
+
+import numpy as np
 
 from dromeus.algorithms.base import (
     AlgorithmObservations,
@@ -143,6 +145,8 @@ class GossipEngine:
             peer = pairing.peer_for(self._local_public_key)
         except KeyError as error:
             raise PairCommitError(str(error)) from error
+        if peer is None:
+            return await self._run_solo_round(round_id)
 
         local_bundle: UpdateBundle | None = None
         peer_bundle: UpdateBundle | None = None
@@ -242,47 +246,14 @@ class GossipEngine:
                     await result
             peer_wait_seconds += time.perf_counter() - commit_wait_started
 
-            self._commits.append(commit)
-            self._current_round += 1
-            if self._consensus_publisher is not None:
-                try:
-                    self._consensus_publisher.submit(
-                        round_id=round_id,
-                        weights=post_mix.weights,
-                    )
-                except Exception:
-                    pass
-            evaluation_started = time.perf_counter()
-            evaluation = await self._evaluate_if_due(round_id)
-            evaluation_seconds = time.perf_counter() - evaluation_started
-            if self._metrics_publisher is not None:
-                timing = RoundTiming(
-                    round_id=round_id,
-                    peer_id=peer,
-                    local_compute_seconds=local_compute_seconds,
-                    peer_wait_seconds=peer_wait_seconds,
-                    transfer_seconds=transfer_seconds,
-                    mixing_seconds=mixing_seconds,
-                    evaluation_seconds=evaluation_seconds,
-                    retries=commit.transfer_retries,
-                    local_loss=commit.local_loss,
-                    error_feedback_residual_l2_norm=(
-                        commit.error_feedback_residual_l2_norm
-                    ),
-                    error_feedback_signal_l2_norm=commit.error_feedback_signal_l2_norm,
-                    error_feedback_residual_to_signal_ratio=(
-                        commit.error_feedback_residual_to_signal_ratio
-                    ),
-                    evaluation_metrics=evaluation.metrics
-                    if evaluation is not None
-                    else None,
-                    transfer_id=commit.transfer_id,
-                    encoded_artifact_bytes=commit.encoded_artifact_bytes,
-                )
-                try:
-                    self._metrics_publisher.submit(timing)
-                except Exception:
-                    pass
+            await self._complete_round(
+                commit,
+                weights=post_mix.weights,
+                local_compute_seconds=local_compute_seconds,
+                peer_wait_seconds=peer_wait_seconds,
+                transfer_seconds=transfer_seconds,
+                mixing_seconds=mixing_seconds,
+            )
             return commit
         finally:
             try:
@@ -291,6 +262,96 @@ class GossipEngine:
             finally:
                 if local_bundle is not None:
                     await _run_blocking(self._algorithm.release_bundle, local_bundle)
+
+    async def _run_solo_round(self, round_id: RoundId) -> RoundCommit:
+        """Train and apply the outer step alone: this node sits out the round."""
+        local_started = time.perf_counter()
+        await _run_blocking(self._algorithm.pre_local, round_id)
+        await _run_blocking(self._algorithm.local_training)
+        local_compute_seconds = time.perf_counter() - local_started
+        mixing_started = time.perf_counter()
+        post_step = await _run_blocking(self._algorithm.solo_apply)
+        mixing_seconds = time.perf_counter() - mixing_started
+        state_checksum = await _run_blocking(checksum_tensors, post_step.weights)
+        observations = await self._capture_algorithm_observations()
+        commit = RoundCommit(
+            round_id=round_id,
+            peer_public_key=None,
+            local_bundle_digest=None,
+            peer_bundle_digest=None,
+            state_checksum=state_checksum,
+            local_loss=observations.local_loss,
+            error_feedback_residual_l2_norm=observations.error_feedback_residual_l2_norm,
+            error_feedback_signal_l2_norm=observations.error_feedback_signal_l2_norm,
+            error_feedback_residual_to_signal_ratio=(
+                observations.error_feedback_residual_to_signal_ratio
+            ),
+        )
+        result = await _run_blocking(self._commit_callback, commit)
+        if inspect.isawaitable(result):
+            await result
+        await self._transport.finish_solo_round(round_id=round_id)
+        if self._confirm_callback is not None:
+            result = await _run_blocking(self._confirm_callback, commit)
+            if inspect.isawaitable(result):
+                await result
+        await self._complete_round(
+            commit,
+            weights=post_step.weights,
+            local_compute_seconds=local_compute_seconds,
+            peer_wait_seconds=0.0,
+            transfer_seconds=0.0,
+            mixing_seconds=mixing_seconds,
+        )
+        return commit
+
+    async def _complete_round(
+        self,
+        commit: RoundCommit,
+        *,
+        weights: Mapping[str, np.ndarray],
+        local_compute_seconds: float,
+        peer_wait_seconds: float,
+        transfer_seconds: float,
+        mixing_seconds: float,
+    ) -> None:
+        """Record a committed round, share its sketch, evaluate and report it."""
+        round_id = commit.round_id
+        self._commits.append(commit)
+        self._current_round += 1
+        if self._consensus_publisher is not None:
+            try:
+                self._consensus_publisher.submit(round_id=round_id, weights=weights)
+            except Exception:
+                pass
+        evaluation_started = time.perf_counter()
+        evaluation = await self._evaluate_if_due(round_id)
+        evaluation_seconds = time.perf_counter() - evaluation_started
+        if self._metrics_publisher is None:
+            return
+        timing = RoundTiming(
+            round_id=round_id,
+            peer_id=commit.peer_public_key,
+            local_compute_seconds=local_compute_seconds,
+            peer_wait_seconds=peer_wait_seconds,
+            transfer_seconds=transfer_seconds,
+            mixing_seconds=mixing_seconds,
+            evaluation_seconds=evaluation_seconds,
+            retries=commit.transfer_retries,
+            local_loss=commit.local_loss,
+            error_feedback_residual_l2_norm=commit.error_feedback_residual_l2_norm,
+            error_feedback_signal_l2_norm=commit.error_feedback_signal_l2_norm,
+            error_feedback_residual_to_signal_ratio=(
+                commit.error_feedback_residual_to_signal_ratio
+            ),
+            evaluation_metrics=evaluation.metrics if evaluation is not None else None,
+            transfer_id=commit.transfer_id,
+            encoded_artifact_bytes=commit.encoded_artifact_bytes,
+        )
+        try:
+            self._metrics_publisher.submit(timing)
+        except Exception:
+            pass
 
     async def _capture_algorithm_observations(self) -> AlgorithmObservations:
         try:

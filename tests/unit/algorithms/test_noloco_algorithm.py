@@ -13,7 +13,11 @@ from support.run_store import persist_commit
 from support.sample_manifest import manifest_data
 
 from dromeus.algorithms.base import NamedValidatedUpdate, checksum_artifacts
-from dromeus.algorithms.codec import IdentityCodec, NamedSafetensorsUpdateBundleCodec
+from dromeus.algorithms.codec import (
+    BitmapTopKInt8Codec,
+    IdentityCodec,
+    NamedSafetensorsUpdateBundleCodec,
+)
 from dromeus.algorithms.noloco import NoLoCoAlgorithm
 from dromeus.manifests.models import (
     NoLoCoConfig,
@@ -557,3 +561,135 @@ def test_broken_codec_rollback_is_reported_as_fatal(tmp_path: Path) -> None:
     np.testing.assert_array_equal(
         trainer.weights()["weight"], np.array([1.0], dtype=np.float32)
     )
+
+
+def _algorithm(
+    root: Path, trainer: HandTraceTrainer, schema: TensorSchema
+) -> NoLoCoAlgorithm:
+    return NoLoCoAlgorithm(
+        trainer=trainer,
+        tensor_schema=schema,
+        config=_config(),
+        bundle_codec=_bundle_codec(root, sender="node", schema=schema),
+    )
+
+
+def test_solo_outer_step_matches_hand_computed_trace(tmp_path: Path) -> None:
+    """Sitting out: g = phi - theta, m = alpha * m - beta * g, phi = phi + m."""
+    schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(1,)),))
+    trainer = HandTraceTrainer(initial=3.0, trained=1.5)
+    algorithm = _algorithm(tmp_path, trainer, schema)
+
+    algorithm.pre_local(0)
+    algorithm.local_training()
+    first = algorithm.solo_apply()
+    algorithm.pre_local(1)
+    algorithm.local_training()
+    second = algorithm.solo_apply()
+
+    # Round 0: g = 1.5, m = -0.7 * 1.5 = -1.05, phi = 1.95.
+    assert np.allclose(first.weights["weight"], [1.95])
+    # Round 1: g = 0.45, m = 0.5 * -1.05 - 0.7 * 0.45 = -0.84, phi = 1.11.
+    assert np.allclose(second.weights["weight"], [1.11])
+    state = algorithm.checkpoint_tensors()
+    assert np.allclose(state["noloco.outer_momentum.weight"], [-0.84])
+    assert state["noloco.completed_outer_steps"][0] == 2
+    assert np.array_equal(trainer.weights()["weight"], second.weights["weight"])
+    assert not any(tmp_path.rglob("*.safetensors"))  # nothing was encoded
+
+
+def test_solo_outer_step_equals_pairing_with_itself(tmp_path: Path) -> None:
+    schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(3,)),))
+    solo = _algorithm(
+        tmp_path / "solo",
+        HandTraceTrainer(initial=[1.0, -2.0, 0.5], trained=[0.25, -1.0, 0.75]),
+        schema,
+    )
+    paired = _algorithm(
+        tmp_path / "paired",
+        HandTraceTrainer(initial=[1.0, -2.0, 0.5], trained=[0.25, -1.0, 0.75]),
+        schema,
+    )
+
+    for round_id in range(3):
+        solo.pre_local(round_id)
+        solo.local_training()
+        solo.solo_apply()
+        paired.pre_local(round_id)
+        paired.local_training()
+        bundle = paired.post_local_bundle()
+        try:
+            paired.peer_apply(paired.validate_peer(bundle))
+        finally:
+            paired.release_bundle(bundle)
+
+    solo_state = solo.checkpoint_tensors()
+    paired_state = paired.checkpoint_tensors()
+    for name in ("slow_weights", "outer_momentum", "error_feedback_residual"):
+        assert np.array_equal(
+            solo_state[f"noloco.{name}.weight"], paired_state[f"noloco.{name}.weight"]
+        ), name
+
+
+def test_solo_outer_step_applies_and_clears_compression_residual(
+    tmp_path: Path,
+) -> None:
+    schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(8,)),))
+    codec = BitmapTopKInt8Codec(schema, top_k_fraction=0.25)
+    trainer = HandTraceTrainer(
+        initial=[float(index) for index in range(8)],
+        trained=[0.5 * index - 1.0 for index in range(8)],
+    )
+    algorithm = NoLoCoAlgorithm(
+        trainer=trainer,
+        tensor_schema=schema,
+        config=_config(),
+        artifact_codecs={"outer_gradient": codec, "slow_weights": IdentityCodec("identity")},
+        bundle_codec=NamedSafetensorsUpdateBundleCodec(
+            artifact_root=tmp_path,
+            run_id="test-run",
+            manifest_hash="0" * 64,
+            sender_public_key="node",
+            algorithm_id="noloco",
+            artifact_schemas={
+                "outer_gradient": codec.encoded_schema,
+                "slow_weights": schema,
+            },
+        ),
+    )
+    # A compressed paired round leaves part of the outer gradient as residual.
+    algorithm.pre_local(0)
+    algorithm.local_training()
+    bundle = algorithm.post_local_bundle()
+    try:
+        algorithm.peer_apply(algorithm.validate_peer(bundle))
+    finally:
+        algorithm.release_bundle(bundle)
+    before = algorithm.checkpoint_tensors()
+    residual = before["noloco.error_feedback_residual.weight"]
+    assert np.any(residual != 0)
+
+    algorithm.pre_local(1)
+    algorithm.local_training()
+    snapshot = algorithm.solo_apply()
+
+    slow = before["noloco.slow_weights.weight"]
+    trained = np.array([0.5 * index - 1.0 for index in range(8)], dtype=np.float32)
+    gradient = slow - trained + residual
+    momentum = np.float32(0.5) * before["noloco.outer_momentum.weight"] - np.float32(
+        0.7
+    ) * gradient
+    assert np.allclose(snapshot.weights["weight"], slow + momentum, atol=1e-6)
+    after = algorithm.checkpoint_tensors()
+    assert not np.any(after["noloco.error_feedback_residual.weight"])
+    observations = algorithm.observations()
+    assert observations.error_feedback_residual_to_signal_ratio == 0.0
+
+
+def test_solo_outer_step_requires_local_training(tmp_path: Path) -> None:
+    schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(1,)),))
+    algorithm = _algorithm(tmp_path, HandTraceTrainer(initial=1.0, trained=0.5), schema)
+
+    algorithm.pre_local(0)
+    with pytest.raises(RuntimeError, match="local training"):
+        algorithm.solo_apply()
