@@ -383,9 +383,16 @@ class AXLPairTransport:
         )
         if message.round_id != round_id:
             raise PairCommitError("peer ROUND_COMMITTED round mismatch")
+        await self._advance_past(round_id)
+        self._committed_rounds[round_id] = state_checksum
+
+    async def finish_solo_round(self, *, round_id: RoundId) -> None:
+        """Accept the next round's messages after a round this node sat out."""
+        await self._advance_past(round_id)
+
+    async def _advance_past(self, round_id: RoundId) -> None:
         self._receiver.set_current_round(round_id + 1)
         await self._receiver.advance_round(round_id + 1)
-        self._committed_rounds[round_id] = state_checksum
 
     @property
     def _timeout_seconds(self) -> float:

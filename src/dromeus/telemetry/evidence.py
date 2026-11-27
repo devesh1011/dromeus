@@ -68,7 +68,7 @@ class RoundMetricsEvidence(_EvidenceBase):
     event: Literal["round_metrics"] = "round_metrics"
     message_id: MessageId
     transfer_id: TransferId | None = None
-    peer_id: PublicKey
+    peer_id: PublicKey | None = None  # None: this node sat out the round
     round_id: RoundId
     local_loss: float | None = None
     evaluation_metrics: dict[str, float] = Field(default_factory=dict)

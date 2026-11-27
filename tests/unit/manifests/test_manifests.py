@@ -160,11 +160,20 @@ def test_manifest_supports_deterministic_even_membership(
     assert parse_sealed_json(canonical_json(first)) == first
 
 
-def test_manifest_rejects_odd_membership_with_typed_validation_error() -> None:
+@pytest.mark.parametrize("participant_count", [5, 7, 15])
+def test_manifest_supports_odd_membership(participant_count: int) -> None:
+    manifest = SealedManifest.model_validate(
+        _membership_manifest_data(participant_count)
+    )
+
+    assert manifest.participant_count == participant_count
+
+
+def test_manifest_rejects_membership_that_does_not_match_the_draft() -> None:
     data = _membership_manifest_data(8)
     data["participants"] = _participants(5)
 
-    with pytest.raises(ValidationError, match="even"):
+    with pytest.raises(ValidationError):
         SealedManifest.model_validate(data)
 
 

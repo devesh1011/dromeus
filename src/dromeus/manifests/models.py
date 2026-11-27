@@ -55,13 +55,11 @@ class ParticipantCountError(DraftError):
 
 
 def validate_participant_count(count: int) -> None:
-    """Validate the fixed even membership range shared by manifests and gossip."""
+    """Validate the fixed membership range shared by manifests and gossip."""
     if count < MIN_PARTICIPANT_COUNT or count > MAX_PARTICIPANT_COUNT:
         raise ParticipantCountError(
             "participant count must be between 4 and 16 inclusive"
         )
-    if count % 2:
-        raise ParticipantCountError("participant count must be even")
 
 
 class Participant(DomainModel):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
@@ -32,10 +33,11 @@ from dromeus.gossip.engine import GossipEngine
 from dromeus.gossip.interfaces import (
     EvaluationMetrics,
     PairCommitError,
+    PairTransport,
     RoundCommit,
     RunFailure,
 )
-from dromeus.gossip.peer_scheduler import PeerScheduler
+from dromeus.gossip.peer_scheduler import Pairing, PeerScheduler
 from dromeus.manifests.models import (
     Tensor,
     TensorSchema,
@@ -423,8 +425,8 @@ def test_two_nodes_complete_pair_commit_without_group_barrier(
             for trainer in trainers.values()
         )
         assert all(
-            len(record.local_bundle_digest) == 64
-            and len(record.peer_bundle_digest) == 64
+            len(record.local_bundle_digest or "") == 64
+            and len(record.peer_bundle_digest or "") == 64
             and len(record.state_checksum) == 64
             for records in commits.values()
             for record in records
@@ -545,3 +547,100 @@ def test_private_failures_redact_exception_before_broadcast(tmp_path: Path) -> N
 
     asyncio.run(run())
     assert len(failures) == 1 and failures[0].reason == "private run failed"
+
+
+def test_odd_group_runs_every_round_with_one_node_sitting_out(
+    tmp_path: Path,
+) -> None:
+    schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(1,)),))
+    channel = SharedPairChannel.create()
+    keys = [f"peer-{index}" for index in range(5)]
+    rounds = 5
+    scheduler = PeerScheduler(keys, seed=8)
+    commits: dict[str, list[RoundCommit]] = {key: [] for key in keys}
+    metrics = RecordingMetricsPublisher([], [])
+    publisher = RecordingPublisher([])
+
+    async def run() -> None:
+        engines = [
+            GossipEngine(
+                local_public_key=key,
+                round_count=rounds,
+                scheduler=scheduler,
+                algorithm=_algorithm(
+                    key=key,
+                    trainer=LinearTrainer(float(index)),
+                    schema=schema,
+                    artifact_root=tmp_path / key,
+                ),
+                transport=InMemoryPairTransport(key, channel),
+                commit_callback=commits[key].append,
+                consensus_publisher=publisher,
+                metrics_publisher=metrics,
+            )
+            for index, key in enumerate(keys)
+        ]
+        await asyncio.gather(*(engine.run() for engine in engines))
+
+    asyncio.run(run())
+
+    for key in keys:
+        assert [commit.round_id for commit in commits[key]] == list(range(rounds))
+        solo = [commit for commit in commits[key] if commit.peer_public_key is None]
+        assert len(solo) == 1  # five rounds, five members: one turn each
+        (commit,) = solo
+        assert scheduler.schedule(commit.round_id).sitting_out == key
+        assert commit.local_bundle_digest is None
+        assert commit.peer_bundle_digest is None
+        assert commit.transfer_id is None
+        assert commit.encoded_artifact_bytes is None
+        assert len(commit.state_checksum) == 64
+    assert sorted(publisher.rounds) == sorted(list(range(rounds)) * len(keys))
+    solo_timings = [timing for timing in metrics.timings if timing.peer_id is None]
+    assert len(solo_timings) == rounds
+    assert all(
+        timing.transfer_seconds == 0.0 and timing.peer_wait_seconds == 0.0
+        for timing in solo_timings
+    )
+
+
+def test_sitting_out_keeps_trained_weights_when_alpha_is_zero(
+    tmp_path: Path,
+) -> None:
+    """With alpha=0 and beta=1 the solo outer step lands on the trained weights."""
+    schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(1,)),))
+    trainer = LinearTrainer(2.0)
+    algorithm = _algorithm(
+        key="peer-0", trainer=trainer, schema=schema, artifact_root=tmp_path
+    )
+
+    class _NoTransport:
+        async def exchange_update(self, **_: object) -> None:
+            raise AssertionError("a node sitting out must not exchange")
+
+        exchange_update_ready = exchange_update
+        exchange_round_committed = exchange_update
+
+        async def finish_solo_round(self, *, round_id: int) -> None:
+            finished.append(round_id)
+
+    finished: list[int] = []
+
+    class _AlwaysSitOut(PeerScheduler):
+        def schedule(self, round_id: int) -> Pairing:
+            return Pairing(round_id=round_id, pairs=(), sitting_out="peer-0")
+
+    engine = GossipEngine(
+        local_public_key="peer-0",
+        round_count=2,
+        scheduler=_AlwaysSitOut(["peer-0", "peer-1", "peer-2"], seed=1),
+        algorithm=algorithm,
+        transport=cast(PairTransport, _NoTransport()),
+        commit_callback=lambda commit: None,
+    )
+
+    commits = asyncio.run(engine.run())
+
+    assert [commit.peer_public_key for commit in commits] == [None, None]
+    assert finished == [0, 1]  # the transport moved on after each round
+    assert np.array_equal(trainer.weights()["weight"], np.array([4.0]))

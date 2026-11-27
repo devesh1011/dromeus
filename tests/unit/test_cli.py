@@ -286,6 +286,31 @@ def test_watch_prints_rounds_and_completion(
     ]
 
 
+def test_watch_shows_a_round_the_node_sat_out(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sink = JsonlEventSink(event_log_path(tmp_path))
+    emit_event(
+        "round_metrics",
+        run_id="r",
+        round_id=4,
+        local_loss=0.25,
+        evaluation_metrics={},
+        local_compute_seconds=1.0,
+        peer_wait_seconds=0.0,
+        transfer_seconds=0.0,
+        mixing_seconds=0.5,
+        evaluation_seconds=0.0,
+        sink=sink,
+    )
+    emit_event("node_complete", run_id="r", committed_rounds=5, sink=sink)
+
+    assert main(["watch", "--run-root", str(tmp_path), "--once"]) == ExitCode.OK
+    assert capsys.readouterr().out.splitlines()[0] == (
+        "round     4  loss 0.25  1.5s  sat out"
+    )
+
+
 def test_watch_exits_with_run_failed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

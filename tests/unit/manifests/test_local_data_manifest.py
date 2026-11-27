@@ -97,10 +97,15 @@ def test_canonical_identity_remains_frozen() -> None:
     )
 
 
-@pytest.mark.parametrize("participant_count", [1, 2, 3, 5, 7, 15, 17, 32])
+@pytest.mark.parametrize("participant_count", [1, 2, 3, 17, 32])
 def test_invalid_fixed_group_sizes_are_rejected(participant_count: int) -> None:
     with pytest.raises(ValidationError):
         _draft(participant_count)
+
+
+@pytest.mark.parametrize("participant_count", [4, 5, 7, 15, 16])
+def test_even_and_odd_group_sizes_are_accepted(participant_count: int) -> None:
+    assert _draft(participant_count).expected_participant_count == participant_count
 
 
 def test_expected_participant_count_is_required_and_canonical() -> None:

@@ -284,9 +284,10 @@ def describe_progress(item: Progress) -> str:
             metrics = "".join(
                 f"  {name} {value:.4g}" for name, value in sorted(item.metrics.items())
             )
+            peer = "sat out" if item.peer_id is None else f"peer {item.peer_id[:8]}"
             return (
                 f"round {item.round_id:>5}  loss {loss}{metrics}  "
-                f"{item.round_seconds:.1f}s  peer {item.peer_id[:8]}"
+                f"{item.round_seconds:.1f}s  {peer}"
             )
         case ConsensusMeasured():
             return (

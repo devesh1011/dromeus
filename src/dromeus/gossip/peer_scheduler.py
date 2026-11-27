@@ -1,4 +1,11 @@
-"""Deterministic random perfect matchings for fixed membership."""
+"""Deterministic random pairings for fixed membership.
+
+Each round pairs the members at random from the run seed. With an odd count, one
+member sits out the round instead: it trains and applies its outer step alone.
+Members take turns sitting out in a fixed order, so over any N consecutive rounds
+of an N-member group each member sits out exactly once. Even groups never have a
+member sitting out.
+"""
 
 from __future__ import annotations
 
@@ -22,12 +29,16 @@ class Pairing:
 
     round_id: RoundId
     pairs: tuple[tuple[PublicKey, PublicKey], ...]
+    sitting_out: PublicKey | None = None
 
     @property
     def peers(self) -> tuple[PublicKey, ...]:
         return tuple(peer for pair in self.pairs for peer in pair)
 
-    def peer_for(self, local_public_key: PublicKey) -> PublicKey:
+    def peer_for(self, local_public_key: PublicKey) -> PublicKey | None:
+        """This member's partner for the round, or None if it sits out."""
+        if local_public_key == self.sitting_out:
+            return None
         for left, right in self.pairs:
             if left == local_public_key:
                 return right
@@ -47,13 +58,28 @@ class PeerScheduler:
     ) -> None:
         self._members = self._normalise_members(participants)
         self._seed = seed
+        # A seeded but round-independent order, so turns are fair and unbiased.
+        self._sit_out_order = tuple(
+            sorted(
+                self._members,
+                key=lambda key: (
+                    hashlib.sha256(f"{seed}\x00sit-out\x00{key}".encode()).digest(),
+                    key,
+                ),
+            )
+        )
 
     def schedule(self, round_id: RoundId) -> Pairing:
-        """Return the deterministic perfect matching for one round."""
+        """Return the deterministic pairing for one round."""
         if round_id < 0:
             raise ValueError("round_id must be non-negative")
+        members = self._members
+        sitting_out: PublicKey | None = None
+        if len(members) % 2:
+            sitting_out = self._sit_out_order[round_id % len(members)]
+            members = tuple(key for key in members if key != sitting_out)
         ordered = sorted(
-            self._members,
+            members,
             key=lambda key: (
                 hashlib.sha256(
                     f"{self._seed}\x00{round_id}\x00{key}".encode()
@@ -65,7 +91,7 @@ class PeerScheduler:
         for index in range(0, len(ordered), 2):
             left, right = sorted((ordered[index], ordered[index + 1]))
             pairs.append((left, right))
-        return Pairing(round_id=round_id, pairs=tuple(pairs))
+        return Pairing(round_id=round_id, pairs=tuple(pairs), sitting_out=sitting_out)
 
     @staticmethod
     def _normalise_members(
@@ -109,8 +135,6 @@ class PeerScheduler:
             raise ParticipantCountError(
                 "scheduler participant count must be between 2 and 16 inclusive"
             )
-        if count % 2:
-            raise ParticipantCountError("participant count must be even")
         return members
 
 

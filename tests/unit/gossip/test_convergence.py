@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
 from support.gossip_fakes import (
     ConvexTrainer,
     DivergentPairTransport,
@@ -66,8 +67,10 @@ def test_four_in_memory_nodes_reduce_a_shared_convex_objective(
     )
 
 
-def test_four_noloco_nodes_reduce_toy_convex_objective_with_divergent_states(
+@pytest.mark.parametrize("node_count", [4, 5])
+def test_noloco_nodes_reduce_toy_convex_objective_with_divergent_states(
     tmp_path: Path,
+    node_count: int,
 ) -> None:
     schema = TensorSchema(tensors=(Tensor(name="weight", dtype="float32", shape=(1,)),))
     config = NoLoCoConfig(
@@ -79,7 +82,7 @@ def test_four_noloco_nodes_reduce_toy_convex_objective_with_divergent_states(
     channel = SharedPairChannel.create()
     trainers = {
         f"peer-{index}": NoLoCoConvexTrainer(float(8 - index * 2))
-        for index in range(4)
+        for index in range(node_count)
     }
     initial_objective = sum(
         float(trainer.weights()["weight"][0]) ** 2 / 2
