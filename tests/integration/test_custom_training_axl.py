@@ -1,4 +1,4 @@
-"""Run an ordinary user Python factory in four separate processes over real AXL."""
+"""Run an ordinary user Python factory in separate processes over real AXL."""
 
 from __future__ import annotations
 
@@ -19,14 +19,18 @@ from dromeus.telemetry.evidence import EvidenceLog, RoundMetricsEvidence
 pytestmark = pytest.mark.skipif(axl_binary() is None, reason=AXL_SKIP_REASON)
 
 
-def test_four_independent_custom_python_processes_over_axl(tmp_path: Path) -> None:
+@pytest.mark.parametrize("node_count", [4, 5])
+def test_independent_custom_python_processes_over_axl(
+    tmp_path: Path, node_count: int
+) -> None:
+    """Five nodes: an odd group, where one node sits out each round."""
     binary = axl_binary()
     assert binary is not None
     root = REPO_ROOT
     python_path = os.pathsep.join((str(root), str(root / "tests")))
     if inherited_python_path := os.environ.get("PYTHONPATH"):
         python_path += os.pathsep + inherited_python_path
-    draft = application_draft(compressed=True)
+    draft = application_draft(compressed=True, participants=node_count)
     draft_path = tmp_path / "draft.json"
     # Exercise the actual CLI default in each independent Python process.
     draft_path.write_text(
@@ -34,7 +38,9 @@ def test_four_independent_custom_python_processes_over_axl(tmp_path: Path) -> No
     )
 
     async def run() -> None:
-        async with local_axl_cluster(binary=binary, log_root=tmp_path / "axl") as nodes:
+        async with local_axl_cluster(
+            binary=binary, log_root=tmp_path / "axl", node_count=node_count
+        ) as nodes:
             processes: list[asyncio.subprocess.Process] = []
             try:
                 for rank, node in enumerate(nodes):
@@ -78,7 +84,7 @@ def test_four_independent_custom_python_processes_over_axl(tmp_path: Path) -> No
                     asyncio.gather(*(process.wait() for process in processes)),
                     timeout=60,
                 )
-                assert codes == [0] * 4, {
+                assert codes == [0] * node_count, {
                     rank: (tmp_path / f"python-{rank}.log").read_text()
                     for rank, code in enumerate(codes)
                     if code
@@ -91,7 +97,8 @@ def test_four_independent_custom_python_processes_over_axl(tmp_path: Path) -> No
 
     asyncio.run(run())
     hashes = set[str]()
-    for rank in range(4):
+    sat_out: list[int] = []
+    for rank in range(node_count):
         run_root = tmp_path / f"node-{rank}"
         archive = RunArchive.open(run_root / "run-store")
         assert archive.manifest.algorithm_id == "noloco"
@@ -115,4 +122,7 @@ def test_four_independent_custom_python_processes_over_axl(tmp_path: Path) -> No
         assert all(
             set(record.evaluation_metrics) == {"mae", "rmse"} for record in metrics
         )
+        sat_out.extend(record.round_id for record in metrics if record.peer_id is None)
     assert len(hashes) == 1
+    # An odd group has exactly one node sitting out each round; an even one, none.
+    assert sorted(sat_out) == ([0, 1, 2] if node_count % 2 else [])
