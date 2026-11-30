@@ -59,7 +59,7 @@ def test_generic_private_task_supports_token_tree_and_frozen_tied_model(
     from dromeus.manifests.models import PrivacyPolicy
     from dromeus.persistence.privacy_ledger import PrivacyLedger
     from dromeus.training.private_trainer import PrivateTrainer
-    from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+    from dromeus.training.task import Optimizer, TrainingTask
 
     class Tokens(Dataset[dict[str, torch.Tensor]]):
         def __len__(self) -> int:
@@ -90,16 +90,10 @@ def test_generic_private_task_supports_token_tree_and_frozen_tied_model(
         return logits.square().mean(dim=(1, 2))
 
     task = TrainingTask(
-        model_factory=factory,
-        batch_adapter=TensorBatchAdapter(
-            example={"tokens": torch.tensor([[0, 1], [1, 2]])}, definition="tokens-v1"
-        ),
-        loss_per_record=loss,
-        model_definition="tied-language-fixture-v1",
-        task_definition="finite-token-records-v1",
-        loss_definition="mean-logit-square-v1",
-        implementation_hash="a" * 64,
-        record_unit="token-sequence",
+        model_init=factory,
+        example_batch={"tokens": torch.tensor([[0, 1], [1, 2]])},
+        per_example_loss=loss,
+        privacy_unit="token-sequence",
         optimizer=Optimizer.sgd(0.01),
         batch_size=4,
     )

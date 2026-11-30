@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from support.application_fixture import application_draft, local_file
 from support.in_memory_transport import InMemoryNetwork, InMemoryTransport
 from torch import nn
 
+import dromeus
 from dromeus import node as node_module
 from dromeus.algorithms.noloco import NoLoCoAlgorithm
 from dromeus.application import (
@@ -41,8 +43,10 @@ from dromeus.training.base import EvaluationResult
 from dromeus.training.ordinary_task import OrdinaryTaskTrainer
 from dromeus.training.trainer import PyTorchTrainer
 from dromeus.transport.axl import AXLBridgeConfig
-from examples.custom_training import MODEL_DEFINITION, local_data
+from examples.custom_training import local_data
 from examples.custom_training import task as example_task
+
+MODEL_DEFINITION = example_task().model_definition
 
 
 class LocalRegression:
@@ -54,15 +58,15 @@ class LocalRegression:
 
     def __init__(self, draft: DraftRunSpec, path: Path) -> None:
         local = local_data(path)
-        self.data_identity = local.data_identity
+        self.dataset_id = local.dataset_id
         self.trainer = OrdinaryTaskTrainer(
             task=example_task(),
             dataset=local.dataset,
             specification=draft.training,
-            local_data_identity=local.data_identity,
+            local_data_identity=local.dataset_id,
             max_logical_steps=draft.local_steps * draft.round_count,
             research_seed=0,
-            max_physical_batch_size=local.physical_batch_size,
+            max_physical_batch_size=local.micro_batch_size,
         )
 
     def prepare(self, draft: DraftRunSpec) -> PreparedApplication:
@@ -146,7 +150,7 @@ def test_custom_regression_through_public_node_api(
         asyncio.run(run())
     finally:
         torch.set_num_threads(old_threads)
-    assert len({local.data_identity for local in locals_}) == 4
+    assert len({local.dataset_id for local in locals_}) == 4
     for rank, local in enumerate(locals_):
         assert local.trainer.completed_steps == 9
         assert any(
@@ -205,23 +209,48 @@ assert not any('resnet' in name.lower() or 'cifar10' in name for name in sys.mod
     )
 
 
+def _other_model() -> nn.Module:
+    return nn.Sequential(nn.Linear(3, 7), nn.ReLU(), nn.Linear(7, 1))
+
+
+def _other_loss(model: nn.Module, batch: tuple[torch.Tensor, ...]) -> torch.Tensor:
+    inputs, targets = batch
+    return (model(inputs) - targets).abs().mean(dim=1)
+
+
+def _other_metrics(model: nn.Module) -> dict[str, float]:
+    return {"zero": 0.0}
+
+
+def _stacking_collate(records: Any) -> Any:
+    return tuple(torch.stack(column) for column in zip(*records, strict=True))
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"model_definition": "wrong"}, "model definition differs"),
-        ({"task_definition": "wrong"}, "task_definition_hash"),
-        ({"loss_definition": "wrong"}, "loss_definition_hash"),
+        ({"model_init": _other_model}, "model definition differs"),
+        ({"description": "another task"}, "task_definition_hash"),
+        ({"per_example_loss": _other_loss}, "loss_definition_hash"),
+        ({"collate_fn": _stacking_collate}, "implementation_hash"),
+        ({"compute_metrics": _other_metrics}, "implementation_hash"),
+        ({"code": (Path(__file__),)}, "implementation_hash"),
+        (
+            {"example_batch": (torch.zeros(2, 3), torch.zeros(2, 1).double())},
+            "batch_definition_hash",
+        ),
+        ({"optimizer": dromeus.Optimizer.adam(learning_rate=0.01)}, "optimizer"),
     ],
 )
 def test_shared_definition_mismatch_rejected(
-    tmp_path: Path, change: dict[str, str], message: str
+    tmp_path: Path, change: dict[str, object], message: str
 ) -> None:
     local = local_data(local_file(tmp_path / "data.npz"))
     with pytest.raises(DraftError, match=message):
         prepare_task(
             draft=application_draft(),
             task=replace(example_task(), **change),
-            local=local,
+            data=local,
         )
 
 

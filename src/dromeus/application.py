@@ -64,7 +64,8 @@ def definition_hash(definition: str) -> str:
 
 
 def code_hash(*modules: ModuleType | Path) -> str:
-    """Identify the code that implements a task, for `implementation_hash`.
+    """Identify code by its source files, for example an optimizer registration's
+    `implementation_hash`.
 
     Hashes the source files of the given modules (or paths) in order. Every node
     must install identical files. Agreement shows the files match; it does not
@@ -125,7 +126,7 @@ class NoLoCo:
 class Privacy:
     """Record-level differential privacy for every node's local training.
 
-    The privacy horizon is the run's total local steps (rounds x local steps).
+    The privacy horizon is the run's total training steps (rounds x steps per round).
     Use `randomness="reproducible_public_benchmark"` only for seeded research
     runs on public data; real private runs use the default `"secure"`.
     """
@@ -154,18 +155,19 @@ class Privacy:
 class LocalData:
     """This node's own records and limits; never sent to peers.
 
-    `data_identity` names this exact copy of the records (for example a file
-    hash); checkpoints and privacy spending are bound to it. A private run needs
-    `ledger`, the node's durable privacy-spending record. `physical_batch_size`
-    caps how many records are processed at once. `research_seed` makes ordinary
-    or public-benchmark runs reproducible; secure private runs refuse it.
+    `dataset_id` names this exact copy of the data (for example a file hash);
+    checkpoints and privacy spending are bound to it. A private run needs
+    `privacy_ledger`, the node's durable privacy-spending record.
+    `micro_batch_size` caps how many examples are processed at once; it never
+    changes the training batch. `seed` makes ordinary or public-benchmark runs
+    reproducible; secure private runs refuse it.
     """
 
     dataset: Dataset[Any]
-    data_identity: str
-    ledger: ReservationStore | None = None
-    physical_batch_size: int = 1
-    research_seed: int | None = None
+    dataset_id: str
+    privacy_ledger: ReservationStore | None = None
+    micro_batch_size: int = 1
+    seed: int | None = None
 
 
 def installed_versions() -> tuple[str, str]:
@@ -202,7 +204,7 @@ def describe_task(
     evidence = task.initialization_evidence
     provenance = evidence.provenance if evidence is not None else None
     task.check_initialization(task.initialization_mode, provenance)
-    model = task.model_factory()
+    model = task.model_init()
     report = describe_private_model(model, gradient_backend=task.gradient_backend)
     optimizer = task.optimizer
     if isinstance(optimizer, Optimizer):
@@ -214,17 +216,17 @@ def describe_task(
             optimizer=selected,
             batch_size=task.batch_size,
             sampling=sampling,
-            schedule=task.schedule,
+            schedule=task.lr_schedule,
             initialization=task.initialization_mode,
             initialization_provenance=provenance,
             evaluation_provenance="public_fixed_holdout"
-            if task.public_evaluate
+            if task.compute_metrics
             else "disabled",
-            task_definition_hash=definition_hash(task.task_definition),
+            task_definition_hash=definition_hash(task.description),
             implementation_hash=task.implementation_hash,
             batch_definition_hash=task.batch_adapter.definition_hash,
             loss_definition_hash=definition_hash(task.loss_definition),
-            record_unit=task.record_unit,
+            record_unit=task.privacy_unit,
             gradient_backend=report.gradient_backend,
             trainable_parameter_names=report.trainable_parameter_names,
             parameter_aliases=report.parameter_aliases,
@@ -239,9 +241,9 @@ def draft_for_task(
     task: TrainingTask,
     *,
     run_id: str,
-    participants: int,
-    rounds: int,
-    local_steps: int,
+    num_nodes: int,
+    num_rounds: int,
+    steps_per_round: int,
     axl_version: str | None = None,
     noloco: NoLoCo | None = None,
     privacy: Privacy | None = None,
@@ -263,15 +265,15 @@ def draft_for_task(
                 task_id="application",
                 definition_hash=training.task_definition_hash,
             ),
-            expected_participant_count=participants,
+            expected_participant_count=num_nodes,
             environment=EnvironmentFingerprint(
                 dromeus_version=dromeus_version,
                 pytorch_version=pytorch_version,
                 axl_version=_axl_version(axl_version),
                 model_definition_hash=model_hash,
             ),
-            local_steps=local_steps,
-            round_count=rounds,
+            local_steps=steps_per_round,
+            round_count=num_rounds,
             peer_scheduler_seed=seed,
             codec_id="safetensors",
             transport=transport or DEFAULT_TRANSPORT,
@@ -281,10 +283,10 @@ def draft_for_task(
                 alpha=noloco.alpha,
                 beta=noloco.beta,
                 gamma=noloco.gamma,
-                inner_steps=local_steps,
+                inner_steps=steps_per_round,
             ),
             artifact_codecs=noloco.codecs(),
-            privacy=privacy.policy(local_steps * rounds) if privacy else None,
+            privacy=privacy.policy(steps_per_round * num_rounds) if privacy else None,
             divergence_detection=divergence,
         )
     except ValidationError as error:
@@ -296,9 +298,9 @@ def make_draft(
     path: Path | str,
     *,
     run_id: str,
-    participants: int,
-    rounds: int,
-    local_steps: int,
+    num_nodes: int,
+    num_rounds: int,
+    steps_per_round: int,
     axl_version: str | None = None,
     noloco: NoLoCo | None = None,
     privacy: Privacy | None = None,
@@ -315,9 +317,9 @@ def make_draft(
     draft = draft_for_task(
         task,
         run_id=run_id,
-        participants=participants,
-        rounds=rounds,
-        local_steps=local_steps,
+        num_nodes=num_nodes,
+        num_rounds=num_rounds,
+        steps_per_round=steps_per_round,
         axl_version=axl_version,
         noloco=noloco,
         privacy=privacy,
@@ -383,7 +385,7 @@ def prepare_task(
     *,
     draft: DraftRunSpec,
     task: TrainingTask,
-    local: LocalData,
+    data: LocalData,
     evaluation_interval: int = 1,
 ) -> PreparedApplication:
     """Prepare this node's training for the group's draft."""
@@ -391,30 +393,30 @@ def prepare_task(
     specification = draft.training
     trainer: PyTorchTrainer
     if draft.privacy is not None:
-        if local.ledger is None:
+        if data.privacy_ledger is None:
             raise PrivacyError("private task requires a persistent privacy ledger")
         trainer = PrivateTrainer(
             task=task,
-            dataset=local.dataset,
+            dataset=data.dataset,
             policy=draft.privacy,
             specification=specification,
             run_id=draft.run_id,
-            local_data_identity=local.data_identity,
-            reservation_store=local.ledger,
-            max_physical_batch_size=local.physical_batch_size,
-            research_seed=local.research_seed,
+            local_data_identity=data.dataset_id,
+            reservation_store=data.privacy_ledger,
+            max_physical_batch_size=data.micro_batch_size,
+            research_seed=data.seed,
         )
     else:
         from dromeus.training.ordinary_task import OrdinaryTaskTrainer
 
         trainer = OrdinaryTaskTrainer(
             task=task,
-            dataset=local.dataset,
+            dataset=data.dataset,
             specification=specification,
-            local_data_identity=local.data_identity,
+            local_data_identity=data.dataset_id,
             max_logical_steps=draft.local_steps * draft.round_count,
-            research_seed=local.research_seed if local.research_seed is not None else 0,
-            max_physical_batch_size=local.physical_batch_size,
+            research_seed=data.seed if data.seed is not None else 0,
+            max_physical_batch_size=data.micro_batch_size,
         )
     return prepare_trainer(
         draft=draft,

@@ -21,15 +21,17 @@ FIXTURE_TRANSPORT = TransportLimits(
 
 
 def application_draft(
-    compressed: bool = False, task: TrainingTask | None = None
+    compressed: bool = False,
+    task: TrainingTask | None = None,
+    participants: int = 4,
 ) -> DraftRunSpec:
-    """A small four-node ordinary draft for `task` (default: the example)."""
+    """A small ordinary draft for `task` (default: the example), four nodes."""
     return draft_for_task(
         task if task is not None else example_task(),
         run_id="run-001",
-        participants=4,
-        rounds=3,
-        local_steps=3,
+        num_nodes=participants,
+        num_rounds=3,
+        steps_per_round=3,
         axl_version="1.0.0",
         noloco=NoLoCo(
             alpha=0.4, beta=0.3, gamma=0.2, top_k_fraction=0.5 if compressed else None

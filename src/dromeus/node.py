@@ -130,7 +130,7 @@ class Node:
     """One participant in a run, set up from its node config file.
 
     The config names this machine's AXL bridge, role, draft and run directory.
-    Create it with `Node.from_file`, then `await node.run(task, local=...)`.
+    Create it with `Node.from_file`, then `await node.run(task, data=...)`.
     """
 
     def __init__(self, config: NodeConfig) -> None:
@@ -140,7 +140,7 @@ class Node:
     def from_file(cls, path: Path | str) -> Node:
         return cls(load_node_config(Path(path)))
 
-    async def run(self, task: TrainingTask, *, local: LocalData) -> RunResult:
+    async def run(self, task: TrainingTask, *, data: LocalData) -> RunResult:
         """Join the group, train every round, and return when the run completes.
 
         Before contacting AXL, checks the draft against this task and against
@@ -149,7 +149,7 @@ class Node:
         result = await run_node(
             self._config,
             prepare_training=lambda draft: prepare_task(
-                draft=draft, task=task, local=local
+                draft=draft, task=task, data=data
             ),
         )
         return RunResult(

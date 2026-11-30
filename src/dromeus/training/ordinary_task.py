@@ -85,7 +85,7 @@ class OrdinaryTaskTrainer(PyTorchTrainer):
             )
         task.check_definition(specification)
         if (
-            task.public_evaluate is not None
+            task.compute_metrics is not None
             and specification.evaluation_provenance != "public_fixed_holdout"
         ):
             raise TaskError("ordinary task evaluation provenance is undeclared")
@@ -96,7 +96,7 @@ class OrdinaryTaskTrainer(PyTorchTrainer):
         self._logical_steps = self._physical_steps = 0
         self._failed = False
         self._population = dataset_size(self._dataset)
-        self._raw_model = task.model_factory()
+        self._raw_model = task.model_init()
         report = describe_private_model(self._raw_model)
         if (
             report.trainable_parameter_names != specification.trainable_parameter_names
@@ -169,7 +169,7 @@ class OrdinaryTaskTrainer(PyTorchTrainer):
             save_state=self._save_state,
             load_state=self._load_state,
             state_identity=identity,
-            evaluate=task.public_evaluate,
+            evaluate=task.compute_metrics,
             exchange_names=specification.trainable_parameter_names,
         )
 
@@ -244,7 +244,7 @@ class OrdinaryTaskTrainer(PyTorchTrainer):
                 )
                 physical = self.task.batch_adapter.to_device(physical, device)
                 values = validate_record_losses(
-                    self.task.loss_per_record(self._raw_model, physical),
+                    self.task.per_example_loss(self._raw_model, physical),
                     self.task.batch_adapter.size(physical),
                 )
                 total_loss += float(values.detach().sum())

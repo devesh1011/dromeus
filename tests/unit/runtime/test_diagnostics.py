@@ -59,9 +59,9 @@ def _write_draft(path: Path, *, rounds: int = 2) -> None:
         example_task(),
         path,
         run_id="diag-001",
-        participants=4,
-        rounds=rounds,
-        local_steps=2,
+        num_nodes=4,
+        num_rounds=rounds,
+        steps_per_round=2,
         axl_version="1.0.0",
     )
 
