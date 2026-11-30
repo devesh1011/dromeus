@@ -22,7 +22,7 @@ from dromeus.manifests.models import DraftRunSpec, PrivateOptimizerSpec
 from dromeus.persistence.privacy_ledger import PrivacyLedger
 from dromeus.runtime import NodeRuntime
 from dromeus.training import private_trainer as private_trainer_module
-from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+from dromeus.training.task import Optimizer, TrainingTask
 
 pytest.importorskip("opacus")
 
@@ -44,19 +44,12 @@ def task_for(model_factory: Callable[[], nn.Module] = linear) -> TrainingTask:
     inputs = torch.ones(8, 2)
     targets = torch.zeros(8, 1)
     return TrainingTask(
-        model_factory=model_factory,
-        batch_adapter=TensorBatchAdapter(
-            example=(inputs[:2], targets[:2]),
-            definition="public-two-record-pairs-v1",
-        ),
-        loss_per_record=squared_error,
-        model_definition="public-linear-v1",
-        task_definition="public-synthetic-mse-v1",
-        loss_definition="mean-squared-error-per-record-v1",
-        implementation_hash="c" * 64,
+        model_init=model_factory,
+        example_batch=(inputs[:2], targets[:2]),
+        per_example_loss=squared_error,
         optimizer=Optimizer.adam(0.01),
         batch_size=4,
-        record_unit="example",
+        privacy_unit="example",
     )
 
 
@@ -64,9 +57,9 @@ def draft_for(task: TrainingTask) -> DraftRunSpec:
     return draft_for_task(
         task,
         run_id="run-001",
-        participants=4,
-        rounds=3,
-        local_steps=3,
+        num_nodes=4,
+        num_rounds=3,
+        steps_per_round=3,
         axl_version="1.0.0",
         privacy=Privacy(
             max_grad_norm=1,
@@ -89,12 +82,12 @@ def test_unsupported_private_model_rejected_before_reservation(tmp_path: Path) -
         prepare_task(
             draft=draft,
             task=task,
-            local=LocalData(
+            data=LocalData(
                 dataset=records(),
-                data_identity="synthetic-fixed-v1",
-                ledger=ledger,
-                physical_batch_size=2,
-                research_seed=10,
+                dataset_id="synthetic-fixed-v1",
+                privacy_ledger=ledger,
+                micro_batch_size=2,
+                seed=10,
             ),
         )
     assert ledger.reservations() == ()
@@ -116,12 +109,12 @@ def test_retained_optimizer_cannot_change_frozen_learning_rate(
     prepared = prepare_task(
         draft=draft_for(task),
         task=task,
-        local=LocalData(
+        data=LocalData(
             dataset=records(),
-            data_identity="synthetic-fixed-v1",
-            ledger=PrivacyLedger.create(tmp_path / "ledger.json", lineage="synthetic"),
-            physical_batch_size=2,
-            research_seed=10,
+            dataset_id="synthetic-fixed-v1",
+            privacy_ledger=PrivacyLedger.create(tmp_path / "ledger.json", lineage="synthetic"),
+            micro_batch_size=2,
+            seed=10,
         ),
     )
     held[0].param_groups[0]["lr"] = 0.2

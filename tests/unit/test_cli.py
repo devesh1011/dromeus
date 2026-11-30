@@ -192,11 +192,11 @@ def test_draft_then_check_round_trip(
             EXAMPLE_TASK,
             "--run-id",
             "cli-test",
-            "--participants",
+            "--num-nodes",
             "4",
-            "--rounds",
+            "--num-rounds",
             "3",
-            "--local-steps",
+            "--steps-per-round",
             "2",
         ]
     )
@@ -227,9 +227,9 @@ def test_check_names_what_differs(
         task(),
         draft,
         run_id="cli-test",
-        participants=4,
-        rounds=3,
-        local_steps=2,
+        num_nodes=4,
+        num_rounds=3,
+        steps_per_round=2,
         axl_version="test-axl",
     )
     values = yaml.safe_load(draft.read_text())
@@ -400,9 +400,9 @@ def test_malformed_draft_is_an_input_error(
         task(),
         draft,
         run_id="cli-test",
-        participants=4,
-        rounds=3,
-        local_steps=2,
+        num_nodes=4,
+        num_rounds=3,
+        steps_per_round=2,
         axl_version="test-axl",
     )
     text = draft.read_text()

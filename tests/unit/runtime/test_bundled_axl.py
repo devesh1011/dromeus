@@ -17,9 +17,9 @@ def _draft(path: Path, axl_version: str | None = None) -> str:
         task(),
         path,
         run_id="bundled-axl",
-        participants=4,
-        rounds=2,
-        local_steps=1,
+        num_nodes=4,
+        num_rounds=2,
+        steps_per_round=1,
         axl_version=axl_version,
     )
     return load_draft(path).environment.axl_version

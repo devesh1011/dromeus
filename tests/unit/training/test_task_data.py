@@ -20,7 +20,7 @@ def fixture() -> dict[str, Any]:
 
 
 def test_tensor_batch_retains_tokens_masks_and_container_shape() -> None:
-    adapter = TensorBatchAdapter(example=fixture(), definition="token-batch-v1")
+    adapter = TensorBatchAdapter(example=fixture())
     batch = adapter.collate(
         [
             {
@@ -67,7 +67,6 @@ def test_loader_preparation_never_reads_private_records() -> None:
     records = Records()
     adapter = TensorBatchAdapter(
         example={"tokens": torch.tensor([[0, 1], [1, 2]])},
-        definition="tokens-v1",
     )
     loader = make_task_loader(
         records, adapter, batch_size=4, generator=torch.Generator().manual_seed(17)
@@ -82,12 +81,12 @@ def test_loader_preparation_never_reads_private_records() -> None:
 
 
 def test_batch_definition_binds_dtype_and_shape_but_not_public_fixture_values() -> None:
-    first = TensorBatchAdapter(example=torch.zeros(2, 3), definition="tokens-v1")
-    second = TensorBatchAdapter(example=torch.ones(5, 3), definition="tokens-v1")
+    first = TensorBatchAdapter(example=torch.zeros(2, 3))
+    second = TensorBatchAdapter(example=torch.ones(5, 3))
     integers = TensorBatchAdapter(
-        example=torch.ones(2, 3, dtype=torch.int64), definition="tokens-v1"
+        example=torch.ones(2, 3, dtype=torch.int64)
     )
-    wider = TensorBatchAdapter(example=torch.zeros(2, 4), definition="tokens-v1")
+    wider = TensorBatchAdapter(example=torch.zeros(2, 4))
     assert first.definition_hash == second.definition_hash
     assert first.definition_hash != integers.definition_hash
     assert first.definition_hash != wider.definition_hash
@@ -98,7 +97,6 @@ def test_empty_draw_does_not_read_or_resample_a_record() -> None:
     records = Records()
     adapter = TensorBatchAdapter(
         example={"tokens": torch.tensor([[0, 1], [1, 2]])},
-        definition="tokens-v1",
     )
     loader = make_task_loader(
         records, adapter, batch_size=1, generator=torch.Generator().manual_seed(7)
@@ -114,7 +112,6 @@ def test_population_mutation_rejects_before_another_record_read() -> None:
     records = Records()
     adapter = TensorBatchAdapter(
         example={"tokens": torch.tensor([[0, 1], [1, 2]])},
-        definition="tokens-v1",
     )
     loader = make_task_loader(records, adapter, batch_size=4, generator=None)
     records.count = 11
@@ -128,7 +125,7 @@ def test_population_mutation_rejects_before_another_record_read() -> None:
     [torch.zeros(2, 4), torch.zeros(2, 3, dtype=torch.int64), torch.tensor(1.0)],
 )
 def test_batch_schema_rejects_incompatible_tensors(bad: torch.Tensor) -> None:
-    adapter = TensorBatchAdapter(example=torch.zeros(2, 3), definition="float-v1")
+    adapter = TensorBatchAdapter(example=torch.zeros(2, 3))
     with pytest.raises(ValueError, match="shape|dtype|record axis"):
         adapter.size(bad)
 
@@ -137,11 +134,9 @@ def test_batch_schema_rejects_misaligned_records_and_collator_filtering() -> Non
     with pytest.raises(ValueError, match="aligned records"):
         TensorBatchAdapter(
             example={"tokens": torch.zeros(2, 3), "targets": torch.zeros(3, 3)},
-            definition="bad-fixture",
         )
     adapter = TensorBatchAdapter(
         example=torch.zeros(2, 3),
-        definition="filter-v1",
         collate_fn=lambda records: torch.stack(list(records[:-1])),
     )
     with pytest.raises(ValueError, match="record count"):
@@ -170,14 +165,14 @@ class Unbounded(IterableDataset[torch.Tensor]):
 
 
 def test_unknown_population_fails_before_loader_construction() -> None:
-    adapter = TensorBatchAdapter(example=torch.zeros(2, 3), definition="float-v1")
+    adapter = TensorBatchAdapter(example=torch.zeros(2, 3))
     with pytest.raises(ValueError, match="finite indexed"):
         make_task_loader(Unbounded(), adapter, batch_size=4, generator=None)
 
 
 def test_public_fixture_is_copied_from_the_application() -> None:
     source = torch.tensor([[1, 2], [3, 4]])
-    adapter = TensorBatchAdapter(example=source, definition="tokens-v1")
+    adapter = TensorBatchAdapter(example=source)
     source.fill_(99)
     assert adapter.example.tolist() == [[1, 2], [3, 4]]
     assert adapter.empty().dtype == torch.int64
@@ -189,17 +184,10 @@ def test_task_definition_matches_shared_contract_and_rejects_loss_change() -> No
     from dromeus.manifests.models import PrivateOptimizerSpec, TaskTrainingSpec
     from dromeus.training.task import Optimizer, TrainingTask
 
-    adapter = TensorBatchAdapter(
-        example={"tokens": torch.tensor([[0, 1], [1, 2]])}, definition="tokens-v1"
-    )
     task = TrainingTask(
-        model_factory=lambda: torch.nn.Linear(2, 1),
-        batch_adapter=adapter,
-        loss_per_record=lambda model, batch: model(batch["tokens"].float()).sum(1),
-        model_definition="linear-v1",
-        task_definition="next-token-v1",
-        loss_definition="sum-v1",
-        implementation_hash="1" * 64,
+        model_init=lambda: torch.nn.Linear(2, 1),
+        example_batch={"tokens": torch.tensor([[0, 1], [1, 2]])},
+        per_example_loss=lambda model, batch: model(batch["tokens"].float()).sum(1),
         optimizer=Optimizer.sgd(0.01),
         batch_size=2,
     )
@@ -211,10 +199,10 @@ def test_task_definition_matches_shared_contract_and_rejects_loss_change() -> No
             learning_rate=0.01,
         ),
         batch_size=2,
-        task_definition_hash=hashlib.sha256(b"next-token-v1").hexdigest(),
-        implementation_hash="1" * 64,
-        batch_definition_hash=adapter.definition_hash,
-        loss_definition_hash=hashlib.sha256(b"sum-v1").hexdigest(),
+        task_definition_hash=hashlib.sha256(task.description.encode()).hexdigest(),
+        implementation_hash=task.implementation_hash,
+        batch_definition_hash=task.batch_adapter.definition_hash,
+        loss_definition_hash=hashlib.sha256(task.loss_definition.encode()).hexdigest(),
         record_unit="example",
         trainable_parameter_names=("weight", "bias"),
     )

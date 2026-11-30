@@ -32,7 +32,7 @@ from dromeus.node import NodeConfig, NodeRole
 from dromeus.persistence.archive import RunArchive
 from dromeus.persistence.privacy_ledger import PrivacyLedger
 from dromeus.telemetry.evidence import EvidenceLog, RoundMetricsEvidence
-from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+from dromeus.training.task import Optimizer, TrainingTask
 
 MODEL_DEFINITION = "w1-smoke-linear-2-1-fp32-public-init-v1"
 TASK_DEFINITION = "w1-smoke-fixed-public-synthetic-mse-v1"
@@ -62,20 +62,13 @@ def synthetic_pairs(rank: int) -> tuple[torch.Tensor, torch.Tensor]:
 def synthetic_task(rank: int, optimizer: Optimizer) -> TrainingTask:
     inputs, targets = synthetic_pairs(rank)
     return TrainingTask(
-        model_factory=public_model,
-        batch_adapter=TensorBatchAdapter(
-            example=(inputs[:2], targets[:2]),
-            definition="w1-public-two-record-pairs-v1",
-        ),
-        loss_per_record=squared_error,
-        model_definition=MODEL_DEFINITION,
-        task_definition=TASK_DEFINITION,
-        loss_definition="w1-smoke-mean-squared-error-per-record-v1",
-        implementation_hash="5" * 64,
+        model_init=public_model,
+        example_batch=(inputs[:2], targets[:2]),
+        per_example_loss=squared_error,
         optimizer=optimizer,
         batch_size=4,
-        schedule="linear_decay",
-        record_unit="example",
+        lr_schedule="linear_decay",
+        privacy_unit="example",
     )
 
 
@@ -102,10 +95,10 @@ def setup() -> tuple[TrainingTask, LocalData]:
     inputs, targets = synthetic_pairs(rank)
     return synthetic_task(rank, optimizer), LocalData(
         dataset=TensorDataset(inputs, targets),
-        data_identity=f"w1-public-tensors-rank-{rank}-v1",
-        ledger=ledger,
-        physical_batch_size=2,
-        research_seed=101 + rank,
+        dataset_id=f"w1-public-tensors-rank-{rank}-v1",
+        privacy_ledger=ledger,
+        micro_batch_size=2,
+        seed=101 + rank,
     )
 
 
@@ -119,9 +112,9 @@ def test_four_private_python_processes_over_axl(
     draft = draft_for_task(
         synthetic_task(0, optimizer_for(optimizer_name)),
         run_id="run-001",
-        participants=4,
-        rounds=3,
-        local_steps=3,
+        num_nodes=4,
+        num_rounds=3,
+        steps_per_round=3,
         axl_version="1.0.0",
         noloco=NoLoCo(alpha=0.4, beta=0.3, gamma=0.2, top_k_fraction=0.5),
         privacy=Privacy(

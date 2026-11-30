@@ -141,9 +141,16 @@ def _parser() -> argparse.ArgumentParser:
     draft.add_argument("output", type=Path, help="draft YAML to write")
     draft.add_argument("--task", required=True, help=task_help)
     draft.add_argument("--run-id", required=True)
-    draft.add_argument("--participants", required=True, type=int)
-    draft.add_argument("--rounds", required=True, type=int)
-    draft.add_argument("--local-steps", required=True, type=int)
+    draft.add_argument(
+        "--num-nodes", required=True, type=int, help="nodes in the group (4 to 16)"
+    )
+    draft.add_argument("--num-rounds", required=True, type=int)
+    draft.add_argument(
+        "--steps-per-round",
+        required=True,
+        type=int,
+        help="training steps each node takes between exchanges",
+    )
     draft.add_argument(
         "--axl-version",
         help="AXL build every node runs (default: the AXL bundled with Dromeus)",
@@ -179,13 +186,13 @@ def _run(args: argparse.Namespace) -> ExitCode:
     from dromeus.node import Node, load_node_config
 
     config = load_node_config(cast(Path, args.config))
-    task, local = load_task(cast(str, args.task))
-    if local is None:
+    task, data = load_task(cast(str, args.task))
+    if data is None:
         raise ConfigError(
             f"{args.task} must return (TrainingTask, LocalData) to run a node"
         )
     _print_error(f"running; follow with: dromeus watch --run-root {config.run_root}")
-    result = asyncio.run(Node(config).run(task, local=local))
+    result = asyncio.run(Node(config).run(task, data=data))
     print(
         f"run {result.run_id} complete: {result.committed_rounds} rounds committed, "
         f"manifest {result.manifest_hash}"
@@ -202,7 +209,7 @@ def _check(args: argparse.Namespace) -> ExitCode:
     check_draft(path, task)
     draft = load_draft(path)
     print(f"draft {path} matches this task and machine")
-    print("  model, task and loss definitions: match")
+    print("  task fingerprint (model, loss, code, batch, optimizer): match")
     print(
         f"  Dromeus {draft.environment.dromeus_version}, "
         f"PyTorch {draft.environment.pytorch_version}: installed"
@@ -220,9 +227,9 @@ def _draft(args: argparse.Namespace) -> ExitCode:
         task,
         path,
         run_id=cast(str, args.run_id),
-        participants=cast(int, args.participants),
-        rounds=cast(int, args.rounds),
-        local_steps=cast(int, args.local_steps),
+        num_nodes=cast(int, args.num_nodes),
+        num_rounds=cast(int, args.num_rounds),
+        steps_per_round=cast(int, args.steps_per_round),
         axl_version=cast(str | None, args.axl_version),
         seed=cast(int, args.seed),
     )

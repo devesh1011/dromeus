@@ -5,7 +5,7 @@ updates with one peer per round. Typical use:
 
 1. Define a `TrainingTask` that every node builds identically.
 2. One person writes the shared draft with `make_draft(task, "draft.yaml", ...)`.
-3. Each node runs `await Node.from_file("node.yaml").run(task, local=LocalData(...))`.
+3. Each node runs `await Node.from_file("node.yaml").run(task, data=LocalData(...))`.
 
 Only the names exported here are the public, stable API.
 """
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from dromeus.node import Node, RunResult
     from dromeus.persistence.privacy_ledger import PrivacyLedger
     from dromeus.training.optimizer_factory import OptimizerRegistration
-    from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+    from dromeus.training.task import Optimizer, TrainingTask
 
 __version__ = _version("dromeus")
 
@@ -64,7 +64,6 @@ _EXPORTS = {
     "PrivacyLedger": "dromeus.persistence.privacy_ledger",
     "OptimizerRegistration": "dromeus.training.optimizer_factory",
     "Optimizer": "dromeus.training.task",
-    "TensorBatchAdapter": "dromeus.training.task",
     "TrainingTask": "dromeus.training.task",
 }
 
@@ -99,7 +98,6 @@ __all__ = [
     "RunError",
     "RunResult",
     "TaskError",
-    "TensorBatchAdapter",
     "TrainingTask",
     "TransportLimits",
     "__version__",

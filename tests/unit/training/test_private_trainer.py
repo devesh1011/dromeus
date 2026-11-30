@@ -14,7 +14,7 @@ from dromeus.application import describe_task
 from dromeus.manifests.models import PrivacyPolicy
 from dromeus.persistence.privacy_ledger import PrivacyLedger
 from dromeus.training.private_trainer import PrivateTrainer
-from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+from dromeus.training.task import Optimizer, TrainingTask
 
 pytest.importorskip("opacus")
 
@@ -56,16 +56,9 @@ def make_task(
         return (model(x) - y).square().flatten(1).mean(1)
 
     task = TrainingTask(
-        model_factory=model_factory,
-        batch_adapter=TensorBatchAdapter(
-            (inputs[:2].clone(), targets[:2].clone()),
-            "synthetic regression records",
-        ),
-        loss_per_record=loss,
-        model_definition="synthetic private test model",
-        task_definition="squared error on fixed synthetic records",
-        loss_definition="one mean squared error per record",
-        implementation_hash="b" * 64,
+        model_init=model_factory,
+        example_batch=(inputs[:2].clone(), targets[:2].clone()),
+        per_example_loss=loss,
         optimizer=optimizer,
         batch_size=batch_size,
     )

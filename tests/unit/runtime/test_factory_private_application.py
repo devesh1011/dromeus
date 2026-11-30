@@ -32,7 +32,7 @@ from dromeus.runtime import (
     TrainingConfig,
 )
 from dromeus.training.optimizer_factory import OptimizerRegistration
-from dromeus.training.task import TensorBatchAdapter, TrainingTask
+from dromeus.training.task import TrainingTask
 
 pytest.importorskip("opacus")
 
@@ -50,19 +50,12 @@ def task_for(registration: OptimizerRegistration, rank: int = 0) -> TrainingTask
     inputs = torch.ones(8, 2) * (rank + 1)
     targets = torch.zeros(8, 1)
     return TrainingTask(
-        model_factory=public_model,
-        batch_adapter=TensorBatchAdapter(
-            example=(inputs[:2], targets[:2]),
-            definition="public-two-record-pairs-v1",
-        ),
-        loss_per_record=squared_error,
-        model_definition="public-linear-v1",
-        task_definition="public-mse-v1",
-        loss_definition="mean-squared-error-per-record-v1",
-        implementation_hash="b" * 64,
+        model_init=public_model,
+        example_batch=(inputs[:2], targets[:2]),
+        per_example_loss=squared_error,
         optimizer=registration,
         batch_size=4,
-        schedule="linear_decay",
+        lr_schedule="linear_decay",
     )
 
 
@@ -70,9 +63,9 @@ def draft_for(task: TrainingTask) -> DraftRunSpec:
     return draft_for_task(
         task,
         run_id="run-001",
-        participants=4,
-        rounds=3,
-        local_steps=3,
+        num_nodes=4,
+        num_rounds=3,
+        steps_per_round=3,
         axl_version="1.0.0",
         privacy=Privacy(
             max_grad_norm=1,
@@ -94,14 +87,14 @@ def test_factory_private_noloco_runs_four_nodes(
         prepare_task(
             draft=draft,
             task=task_for(registration, rank),
-            local=LocalData(
+            data=LocalData(
                 dataset=records(rank),
-                data_identity=f"public-node-{rank}",
-                ledger=PrivacyLedger.create(
+                dataset_id=f"public-node-{rank}",
+                privacy_ledger=PrivacyLedger.create(
                     tmp_path / f"ledger-{rank}.json", lineage=f"public-{rank}"
                 ),
-                physical_batch_size=2,
-                research_seed=17 + rank,
+                micro_batch_size=2,
+                seed=17 + rank,
             ),
         )
         for rank in range(4)
@@ -164,12 +157,12 @@ def test_factory_identity_mismatch_fails_before_reservation(tmp_path: Path) -> N
         prepare_task(
             draft=draft,
             task=task_for(altered),
-            local=LocalData(
+            data=LocalData(
                 dataset=records(),
-                data_identity="public",
-                ledger=ledger,
-                physical_batch_size=2,
-                research_seed=17,
+                dataset_id="public",
+                privacy_ledger=ledger,
+                micro_batch_size=2,
+                seed=17,
             ),
         )
     assert ledger.reservations() == ()

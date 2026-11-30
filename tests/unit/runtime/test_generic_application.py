@@ -25,7 +25,7 @@ from dromeus.manifests.models import DraftRunSpec
 from dromeus.persistence.privacy_ledger import PrivacyLedger
 from dromeus.training.private_data import make_task_loader
 from dromeus.training.private_trainer import PrivateTrainer
-from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+from dromeus.training.task import Optimizer, TrainingTask
 
 pytest.importorskip("opacus")
 
@@ -87,23 +87,16 @@ def task_for(
     *, batch_size: int = 4, optimizer: Optimizer | None = None
 ) -> TrainingTask:
     return TrainingTask(
-        model_factory=model_factory,
-        batch_adapter=TensorBatchAdapter(
-            example={
+        model_init=model_factory,
+        example_batch={
                 "tokens": torch.tensor([[0, 1, 2], [3, 4, 5]]),
                 "targets": torch.tensor([[1, 2, 3], [4, 5, 6]]),
                 "mask": torch.tensor([[True, True, False], [False, False, False]]),
             },
-            definition="public-fixed-length-token-tree-v1",
-        ),
-        loss_per_record=sequence_loss,
-        model_definition="custom-tied-language-model-with-frozen-positions-v1",
-        task_definition="masked-next-token-seven-token-public-synthetic-v1",
-        loss_definition="mean-valid-token-loss-per-sequence-zero-all-masked-v1",
-        implementation_hash="a" * 64,
+        per_example_loss=sequence_loss,
         optimizer=optimizer if optimizer is not None else Optimizer.sgd(0.01),
         batch_size=batch_size,
-        record_unit="fixed-three-token-sequence",
+        privacy_unit="fixed-three-token-sequence",
     )
 
 
@@ -111,9 +104,9 @@ def draft_for(task: TrainingTask, *, private: bool = True) -> DraftRunSpec:
     return draft_for_task(
         task,
         run_id="run-001",
-        participants=4,
-        rounds=3,
-        local_steps=3,
+        num_nodes=4,
+        num_rounds=3,
+        steps_per_round=3,
         axl_version="1.0.0",
         privacy=Privacy(
             max_grad_norm=0.5,
@@ -140,12 +133,12 @@ def prepared_task(
     prepared = prepare_task(
         draft=draft,
         task=task,
-        local=LocalData(
+        data=LocalData(
             dataset=records if records is not None else LocalTokens(),
-            data_identity="fixed-local-token-records-v1",
-            ledger=ledger,
-            physical_batch_size=physical,
-            research_seed=seed,
+            dataset_id="fixed-local-token-records-v1",
+            privacy_ledger=ledger,
+            micro_batch_size=physical,
+            seed=seed,
         ),
     )
     trainer = prepared.private_trainer
@@ -177,7 +170,7 @@ def test_custom_text_task_preserves_ties_frozen_state_and_private_exports(
     prepared.export_model(path)
     exported = load_safetensors(str(path))
     np.testing.assert_array_equal(exported["head.weight"], exported["tokens.weight"])
-    public_model = task.model_factory()
+    public_model = task.model_init()
     assert set(exported) == set(public_model.state_dict())
     np.testing.assert_array_equal(
         exported["positions.weight"],
@@ -196,10 +189,10 @@ def test_same_application_factory_selects_ordinary_or_private_from_policy(
     ordinary = prepare_task(
         draft=ordinary_draft,
         task=task,
-        local=LocalData(
+        data=LocalData(
             dataset=LocalTokens(),
-            data_identity="ordinary-local-records",
-            research_seed=31,
+            dataset_id="ordinary-local-records",
+            seed=31,
         ),
     )
     private, _, _ = prepared_task(tmp_path / "private", task)
@@ -218,34 +211,44 @@ def test_same_application_factory_selects_ordinary_or_private_from_policy(
         ordinary.validate_draft(private_draft)
 
 
+def reseeded_model_factory() -> nn.Module:
+    with cast(Any, torch.random).fork_rng():
+        cast(Any, torch).manual_seed(78)
+        return LocalLanguageModel()
+
+
+def summed_sequence_loss(model: nn.Module, batch: Any) -> torch.Tensor:
+    return sequence_loss(model, batch) * 2.0
+
+
 @pytest.mark.parametrize(
-    ("field", "message"),
+    ("changes", "message"),
     [
-        ("task_definition", "task_definition_hash"),
-        ("loss_definition", "loss_definition_hash"),
-        ("model_definition", "model definition differs"),
-        ("record_unit", "record_unit"),
+        ({"description": "another task"}, "task_definition_hash"),
+        ({"per_example_loss": summed_sequence_loss}, "loss_definition_hash"),
+        ({"model_init": reseeded_model_factory}, "model definition differs"),
+        ({"privacy_unit": "document"}, "record_unit"),
     ],
 )
 def test_changed_task_semantics_fail_before_any_record_read_or_reservation(
     tmp_path: Path,
-    field: str,
+    changes: dict[str, object],
     message: str,
 ) -> None:
     records = LocalTokens()
     task = task_for()
     draft = draft_for(task)
     ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="local-text")
-    altered = replace(task, **{field: "different-semantics"})
+    altered = replace(task, **changes)
     with pytest.raises(DraftError, match=message):
         prepare_task(
             draft=draft,
             task=altered,
-            local=LocalData(
+            data=LocalData(
                 dataset=records,
-                data_identity="local-text",
-                ledger=ledger,
-                research_seed=31,
+                dataset_id="local-text",
+                privacy_ledger=ledger,
+                seed=31,
             ),
         )
     assert records.reads == 0
@@ -289,7 +292,7 @@ def test_empty_draw_performs_noise_only_step_without_application_callback(
         calls.append(len(batch["tokens"]))
         return sequence_loss(model, batch)
 
-    task = replace(task, loss_per_record=observed_loss)
+    task = replace(task, per_example_loss=observed_loss)
     _, trainer, ledger = prepared_task(tmp_path, task, records, seed=seed)
     # Public compatibility probes ran during preparation; actual draws start now.
     calls.clear()
@@ -350,7 +353,7 @@ def test_failed_private_callback_retains_reservation_and_blocks_export(
             raise RuntimeError("private-text-must-not-appear-in-error")
         return sequence_loss(model, batch)
 
-    task = replace(task_for(batch_size=8), loss_per_record=failing_loss)
+    task = replace(task_for(batch_size=8), per_example_loss=failing_loss)
     prepared, trainer, ledger = prepared_task(tmp_path, task)
     enabled = True
     with pytest.raises(ValueError, match="private local training failed") as error:
@@ -373,17 +376,17 @@ def test_undeclared_evaluation_callback_is_rejected_before_reservation(
     def undeclared_evaluation(_: nn.Module) -> dict[str, float]:
         return {"private_value": 123.0}
 
-    altered = replace(task, public_evaluate=undeclared_evaluation)
+    altered = replace(task, compute_metrics=undeclared_evaluation)
     ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="local-text")
     with pytest.raises(DraftError, match="evaluation"):
         prepare_task(
             draft=draft,
             task=altered,
-            local=LocalData(
+            data=LocalData(
                 dataset=LocalTokens(),
-                data_identity="local-text",
-                ledger=ledger,
-                research_seed=31,
+                dataset_id="local-text",
+                privacy_ledger=ledger,
+                seed=31,
             ),
         )
     assert ledger.reservations() == ()
@@ -420,7 +423,7 @@ def test_runtime_buffer_mutation_cannot_be_released(tmp_path: Path) -> None:
             next(model.buffers()).add_(1)
         return sequence_loss(model, batch)
 
-    task = replace(task_for(batch_size=8), loss_per_record=mutating_loss)
+    task = replace(task_for(batch_size=8), per_example_loss=mutating_loss)
     prepared, trainer, ledger = prepared_task(tmp_path, task)
     enabled = True
     with pytest.raises(ValueError, match="private local training failed"):
@@ -446,7 +449,7 @@ def test_undeclared_runtime_randomness_fails_without_releasing_model(
                 values = values * torch.rand_like(values)
             return values
 
-        task = replace(task, loss_per_record=stochastic_loss)
+        task = replace(task, per_example_loss=stochastic_loss)
     else:
         original_adapter = task.batch_adapter
 
@@ -454,14 +457,7 @@ def test_undeclared_runtime_randomness_fails_without_releasing_model(
             torch.rand(())
             return original_adapter.collate(records)
 
-        task = replace(
-            task,
-            batch_adapter=TensorBatchAdapter(
-                example=original_adapter.example,
-                definition=original_adapter.definition,
-                collate_fn=stochastic_collation,
-            ),
-        )
+        task = replace(task, collate_fn=stochastic_collation)
     prepared, trainer, ledger = prepared_task(tmp_path, task)
     with pytest.raises(ValueError, match="private local training failed"):
         trainer.train_local_steps(1)
@@ -480,7 +476,7 @@ def test_nonpersistent_public_buffer_remains_local_across_restore_and_export(
         model.register_buffer("position_ids", torch.arange(3), persistent=False)
         return model
 
-    task = replace(task_for(), model_factory=with_positions)
+    task = replace(task_for(), model_init=with_positions)
     prepared, trainer, _ = prepared_task(tmp_path, task)
     trainer.train_local_steps(1)
     checkpoint = trainer.checkpoint_tensors()
@@ -502,18 +498,20 @@ def test_extra_serialized_application_state_fails_before_data_or_spending(
 
     records = LocalTokens()
     task = task_for()
-    draft = draft_for(task)
-    altered = replace(task, model_factory=ExtraStateModel)
-    ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="local-text")
+    altered = replace(task, model_init=ExtraStateModel)
     with pytest.raises(ValueError, match="registered parameters and buffers"):
+        draft_for(altered)
+    draft = draft_for(task)
+    ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="local-text")
+    with pytest.raises(ValueError, match="model definition differs"):
         prepare_task(
             draft=draft,
             task=altered,
-            local=LocalData(
+            data=LocalData(
                 dataset=records,
-                data_identity="local-text",
-                ledger=ledger,
-                research_seed=31,
+                dataset_id="local-text",
+                privacy_ledger=ledger,
+                seed=31,
             ),
         )
     assert records.reads == 0

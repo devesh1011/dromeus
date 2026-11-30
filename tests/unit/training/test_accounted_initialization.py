@@ -22,7 +22,6 @@ from dromeus.training.private_trainer import PrivateTrainer
 from dromeus.training.task import (
     AccountedInitializationEvidence,
     Optimizer,
-    TensorBatchAdapter,
     TrainingTask,
 )
 
@@ -67,16 +66,9 @@ def fixture(
         ),
     )
     task = TrainingTask(
-        model_factory=model_factory,
-        batch_adapter=TensorBatchAdapter(
-            example=torch.tensor([[1.0, 2.0], [2.0, 3.0]]),
-            definition="public-two-feature-v1",
-        ),
-        loss_per_record=lambda model, batch: model(batch).square().mean(1),
-        model_definition="tiny-accounted-model-v1",
-        task_definition="tiny-fixed-record-task-v1",
-        loss_definition="mean-square-per-record-v1",
-        implementation_hash="c" * 64,
+        model_init=model_factory,
+        example_batch=torch.tensor([[1.0, 2.0], [2.0, 3.0]]),
+        per_example_loss=lambda model, batch: model(batch).square().mean(1),
         optimizer=Optimizer.adamw(1e-4, weight_decay=0),
         batch_size=2,
         initialization_evidence=AccountedInitializationEvidence(
@@ -94,7 +86,7 @@ def test_matching_evidence_constructs_exact_parent_model(tmp_path: Path) -> None
     task, provenance, dataset = fixture(tmp_path)
     specification = describe(task)
     task.check_definition(specification)
-    torch.testing.assert_close(task.model_factory().weight, torch.full((1, 2), 0.25))
+    torch.testing.assert_close(task.model_init().weight, torch.full((1, 2), 0.25))
     assert specification.initialization_provenance == provenance
     assert dataset.reads == 0
 
@@ -131,9 +123,9 @@ def test_every_factory_call_rechecks_actual_values(tmp_path: Path) -> None:
             cast(nn.Linear, model).weight.add_(1)
         return model
 
-    changed = replace(task, model_factory=changed_factory)
+    changed = replace(task, model_init=changed_factory)
     with pytest.raises(ValueError, match="model tensors differ"):
-        changed.model_factory()
+        changed.model_init()
     assert dataset.reads == 0
 
 
@@ -157,7 +149,7 @@ def test_factory_cannot_substitute_same_schema_or_inventory(
     with pytest.raises(
         ValueError, match="initialization (model tensors|tensor inventory)"
     ):
-        replace(task, model_factory=changed_factory).model_factory()
+        replace(task, model_init=changed_factory).model_init()
 
 
 def test_changed_parent_file_rejected(tmp_path: Path) -> None:
@@ -165,7 +157,7 @@ def test_changed_parent_file_rejected(tmp_path: Path) -> None:
     assert task.initialization_evidence is not None
     task.initialization_evidence.model_path.write_bytes(b"changed")
     with pytest.raises(ValueError, match="model source differs"):
-        task.model_factory()
+        task.model_init()
 
 
 def test_source_mutation_inside_factory_rejected(tmp_path: Path) -> None:
@@ -179,7 +171,7 @@ def test_source_mutation_inside_factory_rejected(tmp_path: Path) -> None:
         return model
 
     with pytest.raises(ValueError, match="source changed during preparation"):
-        replace(task, model_factory=mutating_factory).model_factory()
+        replace(task, model_init=mutating_factory).model_init()
 
 
 def test_unverified_ancestry_prevents_construction_and_reservation(
@@ -297,8 +289,8 @@ def test_registered_alias_frozen_and_buffer_values_are_all_checked(
         update={"parent_model_sha256": file_sha256(path)}
     )
     evidence = AccountedInitializationEvidence(provenance, path, lambda _: True)
-    shared = replace(task, model_factory=Shared, initialization_evidence=evidence)
-    model = cast(Shared, shared.model_factory())
+    shared = replace(task, model_init=Shared, initialization_evidence=evidence)
+    model = cast(Shared, shared.model_init())
     assert model.left.weight is model.right.weight
     for name in ["constant", "frozen"]:
 
@@ -309,4 +301,13 @@ def test_registered_alias_frozen_and_buffer_values_are_all_checked(
             return model
 
         with pytest.raises(ValueError, match="model tensors differ"):
-            replace(shared, model_factory=changed).model_factory()
+            replace(shared, model_init=changed).model_init()
+
+
+def test_replacing_a_verified_task_keeps_its_fingerprint(tmp_path: Path) -> None:
+    task, _, _ = fixture(tmp_path)
+
+    rebuilt = replace(task, batch_size=task.batch_size)
+
+    assert rebuilt.model_definition == task.model_definition
+    assert rebuilt.implementation_hash == task.implementation_hash

@@ -15,7 +15,7 @@ from dromeus.manifests.models import PrivateOptimizerSpec, TaskTrainingSpec
 from dromeus.training.ordinary_task import OrdinaryTaskTrainer
 from dromeus.training.private_model import describe_private_model
 from dromeus.training.private_state import decode_state, encode_state
-from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+from dromeus.training.task import Optimizer, TrainingTask
 from dromeus.training.versions import torch_release
 
 
@@ -55,13 +55,9 @@ def make_task(
 ) -> TrainingTask:
     x, y = records()
     return TrainingTask(
-        model_factory=model,
-        batch_adapter=TensorBatchAdapter((x[:2], y[:2]), "scalar regression"),
-        loss_per_record=losses,
-        model_definition="scalar linear without bias; initial weight one",
-        task_definition="squared prediction error",
-        loss_definition="one mean squared error per record",
-        implementation_hash="a" * 64,
+        model_init=model,
+        example_batch=(x[:2], y[:2]),
+        per_example_loss=losses,
         optimizer=optimizer,
         batch_size=batch_size,
     )
@@ -87,11 +83,11 @@ def specification(
         ),
         batch_size=batch_size,
         sampling=sampling,
-        task_definition_hash=hashlib.sha256(task.task_definition.encode()).hexdigest(),
+        task_definition_hash=hashlib.sha256(task.description.encode()).hexdigest(),
         implementation_hash=task.implementation_hash,
         batch_definition_hash=task.batch_adapter.definition_hash,
         loss_definition_hash=hashlib.sha256(task.loss_definition.encode()).hexdigest(),
-        record_unit=task.record_unit,
+        record_unit=task.privacy_unit,
         trainable_parameter_names=("weight",),
     )
 
@@ -294,7 +290,7 @@ def test_undeclared_evaluation_rejects_before_preparation() -> None:
     def public_evaluate(_: nn.Module) -> dict[str, float]:
         return {"public_loss": 0.0}
 
-    task = replace(make_task(), public_evaluate=public_evaluate)
+    task = replace(make_task(), compute_metrics=public_evaluate)
     with pytest.raises(ValueError, match="evaluation provenance"):
         OrdinaryTaskTrainer(
             task=task,
@@ -324,13 +320,9 @@ def test_tied_frozen_and_public_buffer_state_survives_weight_exchange() -> None:
     source = make_task()
     live = TiedModel()
     task = TrainingTask(
-        model_factory=lambda: live,
-        batch_adapter=source.batch_adapter,
-        loss_per_record=losses,
-        model_definition="tied two-use scalar with frozen bias and public scale",
-        task_definition=source.task_definition,
-        loss_definition=source.loss_definition,
-        implementation_hash=source.implementation_hash,
+        model_init=lambda: live,
+        example_batch=source.example_batch,
+        per_example_loss=losses,
         optimizer=source.optimizer,
         batch_size=source.batch_size,
     )

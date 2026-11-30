@@ -69,7 +69,7 @@ def prepare_private_workload(
         raise PrivacyError("private tasks require Poisson sampling")
     task.check_definition(specification)
     if (
-        task.public_evaluate is not None
+        task.compute_metrics is not None
         and specification.evaluation_provenance != "public_fixed_holdout"
     ):
         raise PrivacyError("evaluation requires public fixed holdout provenance")
@@ -91,15 +91,15 @@ class _ApplicationWorkload:
         self._dataset = dataset
         self._native_private_model: Any = None
         self._native_sampler_token: Any = None
-        self.evaluate = task.public_evaluate
+        self.evaluate = task.compute_metrics
         self.optimizer_registration = task.optimizer_registration
         self.exchange_names: tuple[str, ...] | None = (
             specification.trainable_parameter_names
         )
-        self.model = task.model_factory()
+        self.model = task.model_init()
         report = validate_private_model(
             self.model,
-            task.loss_per_record,
+            task.per_example_loss,
             task.batch_adapter,
             task.batch_adapter.example,
             gradient_backend=specification.gradient_backend,
@@ -200,7 +200,7 @@ class _ApplicationStep:
         batch = self._task.batch_adapter.to_device(batch, device)
         count = self._task.batch_adapter.size(batch)
         if count:
-            losses = self._task.loss_per_record(private_model, batch)
+            losses = self._task.per_example_loss(private_model, batch)
             validate_record_losses(losses, count)
             cast(Any, losses.mean()).backward()
             if self._parameters_changed():

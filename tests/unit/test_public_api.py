@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from pathlib import Path
 
@@ -31,7 +32,6 @@ PUBLIC_API = (
     "RunError",
     "RunResult",
     "TaskError",
-    "TensorBatchAdapter",
     "TrainingTask",
     "TransportLimits",
     "__version__",
@@ -52,18 +52,11 @@ def test_exported_names_match_the_public_api() -> None:
 
 def _task(learning_rate: float = 0.01) -> dromeus.TrainingTask:
     return dromeus.TrainingTask(
-        model_factory=lambda: nn.Linear(3, 1),
-        batch_adapter=dromeus.TensorBatchAdapter(
-            example=(torch.zeros(2, 3), torch.zeros(2, 1)),
-            definition="inputs [B,3], targets [B,1]",
-        ),
-        loss_per_record=lambda model, batch: (model(batch[0]) - batch[1]).square()[
+        model_init=lambda: nn.Linear(3, 1),
+        example_batch=(torch.zeros(2, 3), torch.zeros(2, 1)),
+        per_example_loss=lambda model, batch: (model(batch[0]) - batch[1]).square()[
             :, 0
         ],
-        model_definition="Linear(3,1)",
-        task_definition="three features, one target",
-        loss_definition="squared error per record",
-        implementation_hash="a" * 64,
         optimizer=dromeus.Optimizer.sgd(learning_rate),
         batch_size=4,
     )
@@ -72,9 +65,9 @@ def _task(learning_rate: float = 0.01) -> dromeus.TrainingTask:
 def _draft(path: Path, task: dromeus.TrainingTask, **settings: object) -> str:
     values: dict[str, object] = {
         "run_id": "api-test",
-        "participants": 4,
-        "rounds": 3,
-        "local_steps": 2,
+        "num_nodes": 4,
+        "num_rounds": 3,
+        "steps_per_round": 2,
         "axl_version": "1.0.0",
     }
     values.update(settings)
@@ -89,7 +82,11 @@ def test_make_draft_writes_every_hash_and_check_draft_accepts_same_task(
 
     draft = load_draft(path)
     assert len(digest) == 64
-    assert draft.model_definition_hash == hashlib.sha256(b"Linear(3,1)").hexdigest()
+    task = _task()
+    assert draft.model_definition_hash == (
+        hashlib.sha256(task.model_definition.encode()).hexdigest()
+    )
+    assert "nn.Linear(3, 1)" in task.model_definition
     assert draft.training.sampling == "shuffle"
     assert draft.training.trainable_parameter_names == ("weight", "bias")
     assert (draft.environment.dromeus_version, draft.environment.pytorch_version) == (
@@ -141,7 +138,7 @@ def test_check_draft_refuses_other_installed_versions(tmp_path: Path) -> None:
 
 def test_invalid_settings_raise_public_errors(tmp_path: Path) -> None:
     with pytest.raises(dromeus.DraftError):
-        _draft(tmp_path / "draft.yaml", _task(), participants=3)
+        _draft(tmp_path / "draft.yaml", _task(), num_nodes=3)
     with pytest.raises(dromeus.TaskError):
         dromeus.Optimizer.sgd(-1.0).specification(("weight",))
     with pytest.raises(dromeus.ConfigError):
@@ -156,3 +153,59 @@ def test_code_hash_covers_file_bytes(tmp_path: Path) -> None:
     assert dromeus.code_hash(first) != dromeus.code_hash(second)
     assert dromeus.code_hash(first, second) != dromeus.code_hash(second, first)
     assert len(dromeus.code_hash(application)) == 64
+
+
+_TASK_MODULE = """
+import torch
+from torch import nn
+
+import dromeus
+
+
+def task():
+    return dromeus.TrainingTask(
+        model_init=lambda: nn.Linear(3, 1),
+        example_batch=(torch.zeros(2, 3), torch.zeros(2, 1)),
+        per_example_loss=lambda model, batch: (model(batch[0]) - batch[1])[:, 0],
+        optimizer=dromeus.Optimizer.sgd(0.01),
+        batch_size=4,
+    )
+"""
+
+
+def _task_from(directory: Path, name: str) -> dromeus.TrainingTask:
+    import importlib.util
+
+    directory.mkdir()
+    path = directory / "shared_task.py"
+    path.write_text(_TASK_MODULE)
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.task()
+
+
+def test_same_code_in_different_places_has_the_same_fingerprint(
+    tmp_path: Path,
+) -> None:
+    first = _task_from(tmp_path / "node-a", "task_a")
+    second = _task_from(tmp_path / "node-b", "task_b")
+
+    assert first.model_definition == second.model_definition
+    assert first.loss_definition == second.loss_definition
+    assert first.implementation_hash == second.implementation_hash
+
+
+def test_partial_arguments_are_part_of_the_fingerprint() -> None:
+    from functools import partial
+
+    def task_with(width: int) -> dromeus.TrainingTask:
+        return dataclasses.replace(_task(), model_init=partial(nn.Linear, 3, width))
+
+    assert task_with(1).model_definition != task_with(2).model_definition
+
+
+def test_callable_without_readable_source_is_refused() -> None:
+    with pytest.raises(dromeus.TaskError, match="source of model_init"):
+        dataclasses.replace(_task(), model_init=object)

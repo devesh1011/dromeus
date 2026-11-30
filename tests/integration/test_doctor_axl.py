@@ -25,9 +25,9 @@ def test_doctor_passes_on_a_connected_axl_node(tmp_path: Path) -> None:
         task(),
         draft,
         run_id="doctor-axl",
-        participants=4,
-        rounds=2,
-        local_steps=1,
+        num_nodes=4,
+        num_rounds=2,
+        steps_per_round=1,
         axl_version=bundled_axl_version() or "own-build",
     )
 

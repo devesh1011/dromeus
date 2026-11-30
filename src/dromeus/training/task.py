@@ -6,13 +6,16 @@ computation, but private execution owns sampling, backward and optimizer steps.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib
+import inspect
 import json
-import re
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Literal, cast
 
 import torch
@@ -123,13 +126,10 @@ class TensorBatchAdapter:
     """
 
     example: Batch
-    definition: str
     collate_fn: CollateRecords = _collate_tensors
     _schema: Any = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        if not self.definition.strip():
-            raise TaskError("batch definition is required")
         tensors = _batch_tensors(self.example)
         count = len(tensors[0])
         if count < 2 or any(len(tensor) != count for tensor in tensors):
@@ -142,9 +142,9 @@ class TensorBatchAdapter:
 
     @property
     def definition_hash(self) -> str:
-        """Bind declared semantics and tensor schema, never public probe values."""
+        """Bind tensor structure, dtypes and trailing shapes, never example values."""
         payload = json.dumps(
-            {"definition": self.definition, "schema": self._schema},
+            {"schema": self._schema},
             sort_keys=True,
             separators=(",", ":"),
         )
@@ -344,62 +344,148 @@ class Optimizer:
             raise TaskError(f"invalid {self.name} optimizer: {error}") from error
 
 
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _source_of(value: object, role: str) -> tuple[str, Path]:
+    """The source text identifying a task callable, and the file defining it.
+
+    A `functools.partial` contributes its arguments' reprs as well; a callable
+    object is identified by its class.
+    """
+    suffix = ""
+    while isinstance(value, functools.partial):
+        partial = cast("functools.partial[object]", value)
+        suffix += f"\n# partial {partial.args!r} {sorted(partial.keywords.items())!r}"
+        value = partial.func
+    if inspect.ismethod(value):
+        value = value.__func__
+    if callable(value):
+        value = inspect.unwrap(value)
+    if not (inspect.isfunction(value) or inspect.isclass(value)):
+        value = type(value)
+    source, path = "", None
+    try:
+        source = inspect.getsource(cast(Any, value))
+        path = inspect.getsourcefile(cast(Any, value))
+    except (OSError, TypeError):
+        pass
+    if path is None or not Path(path).is_file():
+        raise TaskError(
+            f"cannot read the source of {role}; define it in a Python file"
+        )
+    return textwrap.dedent(source) + suffix, Path(path)
+
+
+def _module_file(item: ModuleType | Path) -> Path:
+    if isinstance(item, Path):
+        path = item
+    else:
+        source = inspect.getsourcefile(item)
+        if source is None:
+            raise TaskError(f"module has no source file: {item.__name__}")
+        path = Path(source)
+    if not path.is_file():
+        raise TaskError(f"task code file not found: {path}")
+    return path
+
+
+def _files_hash(files: set[Path]) -> str:
+    """Hash file contents, independent of their paths and order."""
+    digests = sorted(file_sha256(path) for path in files)
+    return _text_hash("\n".join(digests))
+
+
 @dataclass(frozen=True, kw_only=True)
 class TrainingTask:
     """What every node trains: the model, batches, loss and optimizer.
 
     Every node builds an identical task. It holds shared definitions only; each
-    node's own records are passed separately when the node runs. The callbacks
-    are trusted code: they compute the forward pass and per-record loss, while
+    node's own data is passed separately when the node runs. The callbacks are
+    trusted code: they compute the forward pass and per-example loss, while
     Dromeus owns sampling, backward and optimizer steps.
+
+    - `model_init` builds a fresh model.
+    - `example_batch` is a public or synthetic batch of at least two examples,
+      shaped like a real batch; its values are never used for training.
+    - `per_example_loss(model, batch)` returns one loss per example, shape `[B]`.
+    - `collate_fn` turns sampled examples into a batch (default: stack tensors).
+    - `compute_metrics(model)` evaluates on public data only.
+    - `privacy_unit` names what one example is, for private runs.
+    - `description` is free text for people; nodes must agree on it.
+    - `code` lists extra modules or files the task depends on.
+
+    Every node must refuse a task that differs from the draft, so Dromeus
+    fingerprints the task itself: the source of `model_init` and
+    `per_example_loss`, the files that define every callable above plus `code`,
+    the example batch's structure and dtypes, and the optimizer settings. Helper
+    code in other files is covered only when listed in `code`.
     """
 
-    model_factory: Callable[[], nn.Module]
-    batch_adapter: TensorBatchAdapter
-    loss_per_record: RecordLoss
-    model_definition: str
-    task_definition: str
-    loss_definition: str
-    implementation_hash: str
+    model_init: Callable[[], nn.Module]
+    example_batch: Batch
+    per_example_loss: RecordLoss
     optimizer: Optimizer | OptimizerRegistration
     batch_size: int
-    record_unit: str = "example"
-    schedule: Literal["constant", "linear_decay"] = "constant"
+    collate_fn: CollateRecords | None = None
+    privacy_unit: str = "example"
+    lr_schedule: Literal["constant", "linear_decay"] = "constant"
     initialization: Literal["public_untrained", "public_pretrained"] = (
         "public_untrained"
     )
-    public_evaluate: Callable[[nn.Module], Mapping[str, float]] | None = None
+    compute_metrics: Callable[[nn.Module], Mapping[str, float]] | None = None
     initialization_evidence: AccountedInitializationEvidence | None = None
     gradient_backend: GradientBackend = "opacus_hooks"
+    description: str = ""
+    code: Sequence[ModuleType | Path] = ()
+    # Computed from the fields above; the draft binds them.
+    batch_adapter: TensorBatchAdapter = field(init=False, repr=False, compare=False)
+    model_definition: str = field(init=False, repr=False, compare=False)
+    loss_definition: str = field(init=False, repr=False, compare=False)
+    implementation_hash: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if any(
-            not value.strip()
-            for value in (
-                self.model_definition,
-                self.task_definition,
-                self.loss_definition,
-                self.record_unit,
-            )
+        if not self.privacy_unit.strip():
+            raise TaskError("privacy unit is required")
+        object.__setattr__(self, "code", tuple(self.code))
+        model_source, model_file = _source_of(self.model_init, "model_init")
+        loss_source, loss_file = _source_of(self.per_example_loss, "per_example_loss")
+        files = {model_file, loss_file}
+        for role, value in (
+            ("collate_fn", self.collate_fn),
+            ("compute_metrics", self.compute_metrics),
         ):
-            raise TaskError(
-                "model, task, loss and protected record definitions required"
-            )
-        if re.fullmatch(r"[0-9a-f]{64}", self.implementation_hash) is None:
-            raise TaskError("task implementation requires a SHA-256 identity")
+            if value is not None:
+                files.add(_source_of(value, role)[1])
+        for item in self.code:
+            files.add(_module_file(item))
+        object.__setattr__(self, "model_definition", model_source)
+        object.__setattr__(self, "loss_definition", loss_source)
+        object.__setattr__(self, "implementation_hash", _files_hash(files))
+        object.__setattr__(
+            self,
+            "batch_adapter",
+            TensorBatchAdapter(
+                example=self.example_batch,
+                collate_fn=self.collate_fn or _collate_tensors,
+            ),
+        )
         if self.batch_size <= 0:
             raise TaskError("batch size must be positive")
         evidence = self.initialization_evidence
         if evidence is not None:
-            factory = self.model_factory
+            factory = self.model_init
 
+            # `wraps` lets the fingerprint, and a later `replace`, see `factory`.
+            @functools.wraps(factory)
             def verified_factory() -> nn.Module:
                 evidence.verify_source()
                 model = factory()
                 evidence.verify_model(model)
                 return model
 
-            object.__setattr__(self, "model_factory", verified_factory)
+            object.__setattr__(self, "model_init", verified_factory)
 
     @property
     def optimizer_registration(self) -> OptimizerRegistration | None:
@@ -441,24 +527,24 @@ class TrainingTask:
             specification.initialization, specification.initialization_provenance
         )
         expected = {
-            "task": (
-                hashlib.sha256(self.task_definition.encode()).hexdigest(),
+            "description": (
+                _text_hash(self.description),
                 specification.task_definition_hash,
             ),
-            "implementation": (
+            "code": (
                 self.implementation_hash,
                 specification.implementation_hash,
             ),
-            "batch": (
+            "example batch structure": (
                 self.batch_adapter.definition_hash,
                 specification.batch_definition_hash,
             ),
-            "loss": (
-                hashlib.sha256(self.loss_definition.encode()).hexdigest(),
+            "per_example_loss": (
+                _text_hash(self.loss_definition),
                 specification.loss_definition_hash,
             ),
-            "record unit": (self.record_unit, specification.record_unit),
+            "privacy unit": (self.privacy_unit, specification.record_unit),
         }
         for name, (actual, declared) in expected.items():
             if actual != declared:
-                raise TaskError(f"task {name} definition differs from shared contract")
+                raise TaskError(f"task {name} differs from the shared draft")

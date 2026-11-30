@@ -24,7 +24,7 @@ from dromeus.training.optimizer_factory import OptimizerRegistration
 from dromeus.training.privacy import opacus_module
 from dromeus.training.private_state import decode_state, encode_state
 from dromeus.training.private_trainer import PrivateTrainer
-from dromeus.training.task import TensorBatchAdapter, TrainingTask
+from dromeus.training.task import TrainingTask
 
 pytest.importorskip("opacus")
 Kind = Literal["custom", "rmsprop", "adagrad"]
@@ -48,19 +48,12 @@ def make_task(
         return (model(x) - y).square().flatten(1).mean(1)
 
     return TrainingTask(
-        model_factory=public_model,
-        batch_adapter=TensorBatchAdapter(
-            (inputs[:2].clone(), targets[:2].clone()),
-            "synthetic regression records",
-        ),
-        loss_per_record=loss,
-        model_definition="public two-input linear model",
-        task_definition="squared error on fixed synthetic records",
-        loss_definition="one mean squared error per record",
-        implementation_hash="c" * 64,
+        model_init=public_model,
+        example_batch=(inputs[:2].clone(), targets[:2].clone()),
+        per_example_loss=loss,
         optimizer=registration,
         batch_size=4,
-        schedule=schedule,
+        lr_schedule=schedule,
     )
 
 

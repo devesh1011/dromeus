@@ -25,8 +25,8 @@ RELEASE = _release(torch.__version__)
 
 
 def _write_draft(path: Path) -> None:
-    make_draft(task(), path, run_id="builds", participants=4, rounds=2,
-               local_steps=1, axl_version="test-axl")
+    make_draft(task(), path, run_id="builds", num_nodes=4, num_rounds=2,
+               steps_per_round=1, axl_version="test-axl")
 
 
 def test_draft_records_the_release_without_build_label(
@@ -54,7 +54,7 @@ def test_other_build_of_the_same_release_checks_and_prepares(
 
     monkeypatch.setattr(torch, "__version__", f"{RELEASE}+cu130")
     check_draft(draft, task())
-    prepare_task(draft=load_draft(draft), task=task(), local=local_data(records))
+    prepare_task(draft=load_draft(draft), task=task(), data=local_data(records))
 
 
 def test_another_release_is_still_refused(

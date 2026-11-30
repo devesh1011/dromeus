@@ -17,7 +17,7 @@ from dromeus.manifests.canonical import canonical_hash
 from dromeus.manifests.models import PrivacyPolicy, TaskTrainingSpec
 from dromeus.persistence.privacy_ledger import PrivacyLedger
 from dromeus.training.private_trainer import PrivateTrainer
-from dromeus.training.task import Optimizer, TensorBatchAdapter, TrainingTask
+from dromeus.training.task import Optimizer, TrainingTask
 
 
 class PublicCancellationRecords(Dataset[torch.Tensor]):
@@ -50,15 +50,9 @@ def public_task(
         return cast(torch.Tensor, model(batch)).mean(dim=(1, 2))
 
     return TrainingTask(
-        model_factory=model,
-        batch_adapter=TensorBatchAdapter(
-            example=torch.ones(2, 1024, 1), definition="public-sequence-fixture-v1"
-        ),
-        loss_per_record=loss,
-        model_definition="public-one-linear-weight-0125",
-        task_definition="public-token-reduction",
-        loss_definition="mean-output-per-record",
-        implementation_hash="1" * 64,
+        model_init=model,
+        example_batch=torch.ones(2, 1024, 1),
+        per_example_loss=loss,
         optimizer=optimizer(name),
         batch_size=batch_size,
     ), records
@@ -126,7 +120,7 @@ def test_owned_private_update_handles_public_token_cancellation(
     assert all(np.isfinite(v).all() for v in trainer.weights().values())
     # Independent full-model autograd, explicit clipped-sum noise and an ordinary
     # optimizer; no native hook sampler implementation is reused by this oracle.
-    reference = task.model_factory()
+    reference = task.model_init()
     record = torch.tensor([1000.0, 0.001, -1000.0, 0.001] * 256).reshape(1, 1024, 1)
     reference(record).mean().backward()
     parameter = next(reference.parameters())
@@ -230,7 +224,7 @@ def test_sampler_replacement_in_loss_stops_before_optimizer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     task, records = public_task()
-    original_loss = task.loss_per_record
+    original_loss = task.per_example_loss
     mutation = {"enabled": False}
 
     def loss(model: nn.Module, batch: Any) -> torch.Tensor:
@@ -240,7 +234,7 @@ def test_sampler_replacement_in_loss_stops_before_optimizer(
             wrapped.GRAD_SAMPLERS = dict(wrapped.GRAD_SAMPLERS)
         return result
 
-    task = replace(task, loss_per_record=loss)
+    task = replace(task, per_example_loss=loss)
     spec = native_spec(task)
     ledger = PrivacyLedger.create(tmp_path / "owner.json", lineage="public-mutation")
     trainer = PrivateTrainer(
