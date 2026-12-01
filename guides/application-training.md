@@ -2,7 +2,8 @@
 
 Every node in a group trains the same model on its own records. After each round
 of local steps, a node exchanges a NoLoCo update with one scheduled peer over AXL.
-No node ever sends its records anywhere.
+In a group with an odd number of nodes, one node sits out each round, in turn, and
+applies its update alone. No node ever sends its records anywhere.
 
 You write three things:
 
@@ -18,8 +19,6 @@ about 120 lines. Everything below imports only from `dromeus`.
 ## Define the task
 
 ```python
-from pathlib import Path
-
 import torch
 from torch import nn
 
@@ -30,40 +29,37 @@ def build_model() -> nn.Module:
     return nn.Sequential(nn.Linear(3, 7), nn.Tanh(), nn.Linear(7, 1))
 
 
-def huber_per_record(model, batch):
+def huber_per_example(model, batch):
     inputs, targets = batch
     losses = nn.functional.huber_loss(model(inputs), targets, reduction="none")
-    return losses.mean(dim=1)  # one loss per record, shape [B]
+    return losses.mean(dim=1)  # one loss per example, shape [B]
 
 
 def task() -> dromeus.TrainingTask:
     return dromeus.TrainingTask(
-        model_factory=build_model,
-        batch_adapter=dromeus.TensorBatchAdapter(
-            example=(torch.zeros(2, 3), torch.zeros(2, 1)),  # public, at least 2 records
-            definition="inputs [B,3] float32, targets [B,1] float32",
-        ),
-        loss_per_record=huber_per_record,
-        model_definition="regression: Linear(3,7), Tanh, Linear(7,1); float32",
-        task_definition="regression: three float32 features; scalar float32 target",
-        loss_definition="Huber loss, delta 1, one value per record",
-        implementation_hash=dromeus.code_hash(Path(__file__)),
+        model_init=build_model,
+        example_batch=(torch.zeros(2, 3), torch.zeros(2, 1)),  # public, 2+ examples
+        per_example_loss=huber_per_example,
         optimizer=dromeus.Optimizer.adam(learning_rate=0.005),
         batch_size=8,
+        description="Huber regression: three features, one target",  # optional
     )
 ```
 
-- The **definitions** are short descriptions of what the code means. They become
-  hashes in the draft, so every node must use identical text. Change the text
-  whenever you change the meaning.
-- `implementation_hash` identifies the code itself. `code_hash` hashes the files
-  you name, so pass every module your task depends on.
-- `loss_per_record` computes the forward pass and returns one differentiable loss
-  per record. Don't call `backward()` or step an optimizer: Dromeus does both.
+- Every node must run the same task, so Dromeus fingerprints it for you: the
+  source of `model_init` and `per_example_loss`, the files that define your task
+  functions, the example batch's structure and dtypes, and the optimizer
+  settings. A node whose task differs is refused before it reads any data.
+- If your task calls helper code in other files, list those modules or files in
+  `code=[...]` so changes to them are caught too.
+- `example_batch` is a public or synthetic batch shaped like a real one. Dromeus
+  uses its structure, dtypes and shapes, never its values.
+- `per_example_loss` computes the forward pass and returns one differentiable loss
+  per example. Don't call `backward()` or step an optimizer: Dromeus does both.
 - The optimizer is `Optimizer.sgd`, `Optimizer.adam` or `Optimizer.adamw`. For
   any other optimizer, see [private training](private-training.md#register-an-optimizer).
-- Optional `public_evaluate(model) -> {name: value}` reports metrics each round.
-  It must use public data, never a node's own records.
+- Optional `compute_metrics(model) -> {name: value}` reports metrics each round.
+  It must use public data, never a node's own data.
 
 ## Write the shared draft
 
@@ -74,9 +70,9 @@ dromeus.make_draft(
     task(),
     "draft.yaml",
     run_id="regression-2026-11",
-    participants=4,
-    rounds=20,
-    local_steps=10,
+    num_nodes=4,
+    num_rounds=20,
+    steps_per_round=10,
 )
 ```
 
@@ -93,7 +89,7 @@ The same draft, without the optional settings, from the command line:
 
 ```bash
 dromeus draft draft.yaml --task my_training:task --run-id regression-2026-11 \
-  --participants 4 --rounds 20 --local-steps 10
+  --num-nodes 4 --num-rounds 20 --steps-per-round 10
 ```
 
 Each node can check the draft before starting:
@@ -112,12 +108,12 @@ its role and where to write files. Then:
 ```python
 import asyncio
 
-local = dromeus.LocalData(
-    dataset=my_records,          # any indexable torch Dataset of record tensors
-    data_identity=my_file_hash,  # names this exact copy of the records
+data = dromeus.LocalData(
+    dataset=my_dataset,       # any indexable torch Dataset of example tensors
+    dataset_id=my_file_hash,  # names this exact copy of the data
 )
 node = dromeus.Node.from_file("node.yaml")
-result = asyncio.run(node.run(task(), local=local))
+result = asyncio.run(node.run(task(), data=data))
 print(result.committed_rounds, result.manifest_hash)
 ```
 

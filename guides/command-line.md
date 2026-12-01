@@ -28,7 +28,7 @@ The [example](../examples/custom_training.py) has both: `task()` and `setup()`.
 
 ```bash
 dromeus draft draft.yaml --task my_training:task --run-id regression-2026-11 \
-  --participants 4 --rounds 20 --local-steps 10
+  --num-nodes 4 --num-rounds 20 --steps-per-round 10
 ```
 
 Prints the draft hash. The draft pins the AXL build bundled with Dromeus; pass
@@ -42,7 +42,8 @@ privacy or divergence warnings. For those, call `dromeus.make_draft` from Python
 dromeus check --draft draft.yaml --task my_training:task
 ```
 
-Confirms that the model, task and loss definitions in the draft match your task
+Confirms that the task fingerprint in the draft (model, loss, code, batch
+structure and optimizer) matches your task
 and that this machine has the Dromeus and PyTorch versions the draft names.
 Prints the draft hash, so nodes can compare it. Doesn't touch the network.
 

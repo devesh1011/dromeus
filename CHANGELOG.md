@@ -9,6 +9,59 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## Unreleased
+
+### Changed (breaking)
+
+Public names now use the words ML users already know. Old names are not kept.
+Draft files and the wire protocol are unchanged.
+
+- `TrainingTask`: `model_factory` → `model_init`; `loss_per_record` →
+  `per_example_loss`; `public_evaluate` → `compute_metrics`; `schedule` →
+  `lr_schedule`; `record_unit` → `privacy_unit`.
+- `TrainingTask(batch_adapter=TensorBatchAdapter(example=..., definition=...))`
+  → `TrainingTask(example_batch=..., collate_fn=...)`; `collate_fn` is optional.
+  `TensorBatchAdapter` is no longer exported, and the batch is identified by its
+  tensor structure, dtypes and shapes alone.
+- `LocalData`: `data_identity` → `dataset_id`; `ledger` → `privacy_ledger`;
+  `physical_batch_size` → `micro_batch_size`; `research_seed` → `seed`.
+- `TrainingTask` no longer takes `model_definition`, `task_definition`,
+  `loss_definition` or `implementation_hash`. Dromeus fingerprints the task
+  itself: the source of `model_init` and `per_example_loss`, the files defining
+  the task's callables, the example batch structure and the optimizer. New
+  optional `description` (free text; nodes must agree) and `code` (extra modules
+  or files to include). `dromeus.code_hash` stays, for optimizer registrations.
+- `Node.run(task, local=...)` → `Node.run(task, data=...)`.
+- `make_draft`: `participants` → `num_nodes`; `rounds` → `num_rounds`;
+  `local_steps` → `steps_per_round`. `dromeus draft` flags follow:
+  `--num-nodes`, `--num-rounds`, `--steps-per-round`.
+
+### Added
+
+- Groups of any size from 4 to 16, odd or even. In an odd group, one node sits
+  out each round: it trains and applies its NoLoCo outer step alone, with no
+  exchange. Nodes take turns, so over any N rounds each sits out once. Even
+  groups train exactly as before. `dromeus watch` shows such a round as
+  `sat out`, and its `round_metrics` event has no `peer_id`.
+
+### Fixed
+
+- A node no longer fails a round when a peer's next-round update arrives while
+  it is still receiving the current one; the update waits until its round.
+- Nodes reuse their HTTP connections to the local AXL bridge. Opening one per
+  call made several nodes on one machine exhaust its local ports (tens of
+  thousands of sockets in TIME_WAIT), after which every send and receive failed:
+  formation lost messages or stalled, and end-of-run topology snapshots failed.
+- An idle node no longer polls AXL flat out (about 7,700 calls a second, most of
+  a CPU core). It polls without pausing while messages are flowing, and pauses
+  of up to 20 ms after 50 ms without one. Round trips while exchanging are
+  unchanged (6.4 ms locally); the first message after a quiet spell may wait up
+  to 20 ms longer.
+- A timed-out call to the AXL bridge is reported and retried instead of being
+  taken as "no message" (which could drop a message) or crashing the node.
+- Group formation resends each handshake message until it is answered, so one
+  lost message no longer stalls or fails formation.
+
 ## 0.4.0rc1 (2026-11-20)
 
 The first release meant for use outside the project: a library with a small

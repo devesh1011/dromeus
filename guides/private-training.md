@@ -14,14 +14,15 @@ dromeus.make_draft(
     task(),
     "draft.yaml",
     run_id="private-regression-2026-11",
-    participants=4,
-    rounds=20,
-    local_steps=10,
+    num_nodes=4,
+    num_rounds=20,
+    steps_per_round=10,
     privacy=dromeus.Privacy(max_grad_norm=1.0, noise_multiplier=1.1, delta=1e-5),
 )
 ```
 
-The privacy horizon is the run's total local steps (`rounds x local_steps`), and
+The privacy horizon is the run's total training steps
+(`num_rounds x steps_per_round`), and
 sampling switches to Poisson. `epsilon_limit` optionally caps spending. Real
 private runs use the default `randomness="secure"`, which needs the pinned secure
 RNG dependency; use `"reproducible_public_benchmark"` only for seeded research on
@@ -36,16 +37,16 @@ reservation, including failed runs. Create it once, then reopen it for every run
 ledger = dromeus.PrivacyLedger.create("ledger.json", lineage="site-a-records")
 # later runs: dromeus.PrivacyLedger("ledger.json", lineage="site-a-records")
 
-local = dromeus.LocalData(
+data = dromeus.LocalData(
     dataset=my_records,
-    data_identity=my_file_hash,
-    ledger=ledger,
-    physical_batch_size=16,  # records processed at once; doesn't change accounting
+    dataset_id=my_file_hash,
+    privacy_ledger=ledger,
+    micro_batch_size=16,  # examples processed at once; doesn't change accounting
 )
 ```
 
 Never delete or recreate a ledger to restart a run. Secure runs refuse a
-`research_seed`; reproducible public benchmarks require one.
+`seed`; reproducible public benchmarks require one.
 
 ## Register an optimizer
 
@@ -57,7 +58,8 @@ registration to copy and adapt. A registration supplies:
 
 - `optimizer_type`: the exact PyTorch optimizer class, including custom subclasses.
 - `implementation_hash`: SHA-256 identifying the optimizer implementation, factory
-  and state-validator contract. Include relevant dependencies in this identity.
+  and state-validator contract, for example `dromeus.code_hash(my_optimizer)`.
+  Include relevant dependencies in this identity.
 - `create(model)`: construct fresh optimizer state on the actual model parameters.
 - `validate_state(state, parameters, logical_steps)`: reject incorrect optimizer
   state fields, tensor shapes and dtypes, counters and initial values.
@@ -66,10 +68,10 @@ registration to copy and adapt. A registration supplies:
 from my_optimizer import registration
 
 task = dromeus.TrainingTask(
-    ...,  # model, batches, loss and definitions as usual
+    ...,  # model, example batch and loss as usual
     optimizer=registration(),
     batch_size=64,
-    schedule="linear_decay",
+    lr_schedule="linear_decay",
 )
 ```
 

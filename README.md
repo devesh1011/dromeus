@@ -57,10 +57,10 @@ covers the three steps with a complete regression example:
 import dromeus
 
 task = dromeus.TrainingTask(...)  # model, batches, loss, optimizer; same on every node
-dromeus.make_draft(task, "draft.yaml", run_id="my-run", participants=4,
-                   rounds=20, local_steps=10)
-# on each node, with its own records:
-await dromeus.Node.from_file("node.yaml").run(task, local=dromeus.LocalData(...))
+dromeus.make_draft(task, "draft.yaml", run_id="my-run", num_nodes=4,
+                   num_rounds=20, steps_per_round=10)
+# on each node, with its own data:
+await dromeus.Node.from_file("node.yaml").run(task, data=dromeus.LocalData(...))
 ```
 
 Before launching, start an AXL node on each machine and connect the group's
@@ -81,7 +81,9 @@ where `my_training.setup()` returns this node's `(task, LocalData)`. The
 
 ## Working assumptions
 
-Dromeus supports fixed, even-sized groups of 4 to 16 participants. Nodes must
+Dromeus supports fixed groups of 4 to 16 participants. In a group with an odd
+count, one node sits out each round, in turn: it trains and applies its outer
+update alone, without an exchange. Nodes must
 agree on model structure and parameter meaning; the PyTorch integration exchanges
 compatible FP32 model state. Participants may hold different amounts of data,
 but each node has equal weight in the outer update.
