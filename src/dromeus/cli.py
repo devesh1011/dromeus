@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING, cast
 
 from dromeus.errors import (
     ConfigError,
-    DraftError,
     FormationError,
+    PlanError,
     PrivacyError,
     RunError,
     TaskError,
@@ -43,7 +43,7 @@ class ExitCode(IntEnum):
     USAGE = 2
     """The command line is malformed."""
     INVALID_INPUT = 3
-    """A node config, draft, task or privacy setting is wrong."""
+    """A node config, plan, task or privacy setting is wrong."""
     FORMATION_FAILED = 4
     """The group did not form: invitation, enrollment or readiness failed."""
     RUN_FAILED = 5
@@ -83,7 +83,7 @@ def exit_code_for(error: BaseException) -> ExitCode:
         return ExitCode.FORMATION_FAILED
     if isinstance(error, RunError):
         return ExitCode.RUN_FAILED
-    if isinstance(error, ConfigError | DraftError | TaskError | PrivacyError):
+    if isinstance(error, ConfigError | PlanError | TaskError | PrivacyError):
         return ExitCode.INVALID_INPUT
     return ExitCode.ERROR
 
@@ -122,41 +122,41 @@ def _parser() -> argparse.ArgumentParser:
     check = commands.add_parser(
         "check",
         parents=[common],
-        help="check a draft against the task and this machine, offline",
+        help="check a plan against the task and this machine, offline",
     )
-    check.add_argument("--draft", required=True, type=Path, help="shared draft YAML")
+    check.add_argument("--plan", required=True, type=Path, help="shared plan YAML")
     check.add_argument("--task", required=True, help=task_help)
     check.set_defaults(command=_check)
 
-    draft = commands.add_parser(
-        "draft",
+    plan = commands.add_parser(
+        "plan",
         parents=[common],
-        help="write the group's shared draft for a task",
+        help="write the group's shared plan for a task",
         description=(
-            "Write the shared draft with default NoLoCo, transport and no privacy. "
-            "For privacy, transport or divergence settings call make_draft from "
+            "Write the shared plan with default NoLoCo, transport and no privacy. "
+            "For privacy, transport or divergence settings call make_plan from "
             "Python."
         ),
     )
-    draft.add_argument("output", type=Path, help="draft YAML to write")
-    draft.add_argument("--task", required=True, help=task_help)
-    draft.add_argument("--run-id", required=True)
-    draft.add_argument(
+    plan.add_argument("output", type=Path, help="plan YAML to write")
+    plan.add_argument("--task", required=True, help=task_help)
+    plan.add_argument("--run-id", required=True)
+    plan.add_argument(
         "--num-nodes", required=True, type=int, help="nodes in the group (4 to 16)"
     )
-    draft.add_argument("--num-rounds", required=True, type=int)
-    draft.add_argument(
+    plan.add_argument("--num-rounds", required=True, type=int)
+    plan.add_argument(
         "--steps-per-round",
         required=True,
         type=int,
         help="training steps each node takes between exchanges",
     )
-    draft.add_argument(
+    plan.add_argument(
         "--axl-version",
         help="AXL build every node runs (default: the AXL bundled with Dromeus)",
     )
-    draft.add_argument("--seed", type=int, default=0)
-    draft.set_defaults(command=_draft)
+    plan.add_argument("--seed", type=int, default=0)
+    plan.set_defaults(command=_plan)
 
     doctor = commands.add_parser(
         "doctor",
@@ -164,7 +164,7 @@ def _parser() -> argparse.ArgumentParser:
         help="check that this machine is ready to run a node",
     )
     doctor.add_argument("--config", required=True, type=Path, help="node config YAML")
-    doctor.add_argument("--task", help=f"also check the draft against it; {task_help}")
+    doctor.add_argument("--task", help=f"also check the plan against it; {task_help}")
     doctor.set_defaults(command=_doctor)
 
     watch = commands.add_parser(
@@ -173,7 +173,7 @@ def _parser() -> argparse.ArgumentParser:
         help="follow a node's rounds, loss and consensus distance",
     )
     watch.add_argument(
-        "--run-root", required=True, type=Path, help="run_root from the node config"
+        "--output-dir", required=True, type=Path, help="output_dir from the node config"
     )
     watch.add_argument(
         "--once", action="store_true", help="print what is logged so far and exit"
@@ -191,7 +191,9 @@ def _run(args: argparse.Namespace) -> ExitCode:
         raise ConfigError(
             f"{args.task} must return (TrainingTask, LocalData) to run a node"
         )
-    _print_error(f"running; follow with: dromeus watch --run-root {config.run_root}")
+    _print_error(
+        f"running; follow with: dromeus watch --output-dir {config.output_dir}"
+    )
     result = asyncio.run(Node(config).run(task, data=data))
     print(
         f"run {result.run_id} complete: {result.committed_rounds} rounds committed, "
@@ -201,29 +203,29 @@ def _run(args: argparse.Namespace) -> ExitCode:
 
 
 def _check(args: argparse.Namespace) -> ExitCode:
-    from dromeus.application import check_draft, load_draft
+    from dromeus.application import check_plan, load_draft
     from dromeus.manifests.canonical import canonical_hash
 
-    path = cast(Path, args.draft)
+    path = cast(Path, args.plan)
     task, _ = load_task(cast(str, args.task))
-    check_draft(path, task)
+    check_plan(path, task)
     draft = load_draft(path)
-    print(f"draft {path} matches this task and machine")
+    print(f"plan {path} matches this task and machine")
     print("  task fingerprint (model, loss, code, batch, optimizer): match")
     print(
         f"  Dromeus {draft.environment.dromeus_version}, "
         f"PyTorch {draft.environment.pytorch_version}: installed"
     )
-    print(f"  draft hash: {canonical_hash(draft)}")
+    print(f"  plan hash: {canonical_hash(draft)}")
     return ExitCode.OK
 
 
-def _draft(args: argparse.Namespace) -> ExitCode:
-    from dromeus.application import make_draft
+def _plan(args: argparse.Namespace) -> ExitCode:
+    from dromeus.application import make_plan
 
     task, _ = load_task(cast(str, args.task))
     path = cast(Path, args.output)
-    digest = make_draft(
+    digest = make_plan(
         task,
         path,
         run_id=cast(str, args.run_id),
@@ -233,7 +235,7 @@ def _draft(args: argparse.Namespace) -> ExitCode:
         axl_version=cast(str | None, args.axl_version),
         seed=cast(int, args.seed),
     )
-    print(f"wrote {path}; draft hash {digest}")
+    print(f"wrote {path}; plan hash {digest}")
     return ExitCode.OK
 
 
@@ -258,12 +260,12 @@ def _watch(args: argparse.Namespace) -> ExitCode:
     from dromeus.telemetry.liveness import node_is_running
     from dromeus.telemetry.progress import RunFailed, read_progress
 
-    run_root = cast(Path, args.run_root)
+    output_dir = cast(Path, args.output_dir)
     code = ExitCode.OK
     for item in read_progress(
-        event_log_path(run_root),
+        event_log_path(output_dir),
         follow=not args.once,
-        is_running=lambda: node_is_running(run_root),
+        is_running=lambda: node_is_running(output_dir),
     ):
         print(describe_progress(item), flush=True)
         if isinstance(item, RunFailed):

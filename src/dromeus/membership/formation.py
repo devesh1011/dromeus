@@ -85,13 +85,11 @@ def create_invitation(
     *,
     draft: DraftRunSpec,
     initiator_public_key: PublicKey,
-    bootstrap_uri: str,
     enrollment_expires_at: datetime | None = None,
 ) -> Invitation:
     return Invitation(
         run_id=draft.run_id,
         initiator_public_key=initiator_public_key,
-        bootstrap_uri=bootstrap_uri,
         draft_hash=canonical_hash(draft),
         expected_participant_count=draft.participant_count,
         enrollment_expires_at=enrollment_expires_at,
@@ -214,7 +212,6 @@ class FormationProtocol:
     async def initiate(
         self,
         *,
-        bootstrap_uri: str,
         checkpoint_path: Path,
         tensor_schema: TensorSchema,
         enrollment_expires_at: datetime | None = None,
@@ -231,7 +228,6 @@ class FormationProtocol:
         invitation = create_invitation(
             draft=self._draft,
             initiator_public_key=local_key,
-            bootstrap_uri=bootstrap_uri,
             enrollment_expires_at=enrollment_expires_at,
         )
         participant_keys = {local_key}
@@ -366,7 +362,7 @@ class FormationProtocol:
         ):
             raise FormationError("invitation has expired")
         if invitation.expected_participant_count != self._draft.participant_count:
-            raise FormationError("invitation participant count does not match draft")
+            raise FormationError("invitation participant count does not match plan")
         local_key = await self._transport.local_public_key()
         emit_event(
             "formation_started",
@@ -665,7 +661,7 @@ class FormationProtocol:
             return await self._next_control()
         remaining = (enrollment_expires_at - datetime.now(UTC)).total_seconds()
         closed = (
-            f"enrollment closed at {enrollment_expires_at.isoformat()} with "
+            f"joining closed at {enrollment_expires_at.isoformat()} with "
             f"{joined} of {self._draft.participant_count} participants joined"
         )
         if remaining <= 0:

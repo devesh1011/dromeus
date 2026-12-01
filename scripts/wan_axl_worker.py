@@ -398,13 +398,13 @@ def _checkpoint_info(path: Path) -> dict[str, object]:
 
 
 async def _run_worker(args: argparse.Namespace) -> None:
-    run_root = args.run_root
-    run_root.mkdir(parents=True, exist_ok=True)
+    output_dir = args.output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
     draft, sample_manifest = _build_draft()
-    _write_canonical_model(run_root / "draft.json", draft)
+    _write_canonical_model(output_dir / "draft.json", draft)
     local_source_hash = source_tree_hash(args.source_root)
     _write_json(
-        run_root / "source-hash.json",
+        output_dir / "source-hash.json",
         {"source_root": str(args.source_root), "source_tree_sha256": local_source_hash},
     )
     if args.axl_build_record is not None and args.axl_build_record.is_file():
@@ -418,7 +418,7 @@ async def _run_worker(args: argparse.Namespace) -> None:
     )
     local_key = await base_transport.local_public_key()
     _write_json(
-        run_root / "identity.json",
+        output_dir / "identity.json",
         {
             "worker_index": args.worker_index,
             "role": args.role,
@@ -426,21 +426,21 @@ async def _run_worker(args: argparse.Namespace) -> None:
             "region": args.region,
         },
     )
-    _write_json(run_root / "topology-before.json", topology_before)
+    _write_json(output_dir / "topology-before.json", topology_before)
     fault_transport = FaultInjectingTransport(
         base_transport,
         max_payload_bytes=draft.transport.message_payload_limit,
-        event_path=run_root / "wire-events.jsonl",
+        event_path=output_dir / "wire-events.jsonl",
         drop_first_ack=args.drop_first_ack,
         duplicate_first_chunk=args.duplicate_first_chunk,
     )
-    event_sink = JsonlEventSink(run_root / "logs" / "dromeus.jsonl")
+    event_sink = JsonlEventSink(output_dir / "logs" / "dromeus.jsonl")
     runtime = NodeRuntime(
         transport=fault_transport,
         draft=draft,
         environment=sample_manifest.environment,
         dataset=sample_manifest.dataset,
-        artifact_root=run_root / "formation-artifacts",
+        artifact_root=output_dir / "formation-artifacts",
         event_sink=event_sink,
     )
     result: Any = None
@@ -450,7 +450,7 @@ async def _run_worker(args: argparse.Namespace) -> None:
     initial_checkpoint: dict[str, object] | None = None
     try:
         if args.role == "initiator":
-            checkpoint = run_root / "initial-checkpoint.safetensors"
+            checkpoint = output_dir / "initial-checkpoint.safetensors"
             element_count = (CHECKPOINT_BYTES - 128) // 4
             await asyncio.to_thread(
                 write_checkpoint,
@@ -470,13 +470,12 @@ async def _run_worker(args: argparse.Namespace) -> None:
             invitation = create_invitation(
                 draft=draft,
                 initiator_public_key=local_key,
-                bootstrap_uri=args.bootstrap_uri,
             )
-            _write_canonical_model(run_root / "invitation.json", invitation)
+            _write_canonical_model(output_dir / "invitation.json", invitation)
             _record_event(
-                run_root / "orchestration-events.jsonl",
+                output_dir / "orchestration-events.jsonl",
                 "invitation_written",
-                invitation_path=str(run_root / "invitation.json"),
+                invitation_path=str(output_dir / "invitation.json"),
                 initiator_public_key=local_key,
             )
             if args.start_gate_path is not None:
@@ -486,7 +485,6 @@ async def _run_worker(args: argparse.Namespace) -> None:
                 )
             result = await asyncio.wait_for(
                 runtime.initiate(
-                    bootstrap_uri=args.bootstrap_uri,
                     checkpoint_path=checkpoint,
                     tensor_schema=tensor_schema,
                 ),
@@ -497,10 +495,6 @@ async def _run_worker(args: argparse.Namespace) -> None:
                 args.invitation_path,
                 timeout_seconds=args.timeout_seconds,
             )
-            if invitation.bootstrap_uri != args.bootstrap_uri:
-                raise ValueError(
-                    "invitation bootstrap URI does not match worker config"
-                )
             if args.start_gate_path is not None:
                 await _wait_for_file(
                     args.start_gate_path,
@@ -511,11 +505,11 @@ async def _run_worker(args: argparse.Namespace) -> None:
                 timeout=args.timeout_seconds,
             )
         state_before_stop = runtime.state.value
-        await _write_topology(base_transport, run_root / "topology-after.json")
+        await _write_topology(base_transport, output_dir / "topology-after.json")
     except BaseException as caught:
         error = caught
         _record_event(
-            run_root / "orchestration-events.jsonl",
+            output_dir / "orchestration-events.jsonl",
             "worker_failed",
             error_type=type(caught).__name__,
             error=str(caught)[:1024],
@@ -547,12 +541,12 @@ async def _run_worker(args: argparse.Namespace) -> None:
         "faults": fault_transport.fault_status,
         "initial_checkpoint": initial_checkpoint,
         "checkpoint": None,
-        "store_state": _store_state(run_root / "formation-artifacts"),
+        "store_state": _store_state(output_dir / "formation-artifacts"),
     }
     if result is not None:
-        _write_canonical_model(run_root / "sealed-manifest.json", result.manifest)
+        _write_canonical_model(output_dir / "sealed-manifest.json", result.manifest)
         _atomic_write(
-            run_root / "manifest-hash.txt",
+            output_dir / "manifest-hash.txt",
             f"{result.manifest_hash}\n".encode(),
         )
         checkpoint_info = _checkpoint_info(result.checkpoint_path)
@@ -573,8 +567,8 @@ async def _run_worker(args: argparse.Namespace) -> None:
             "message": str(error)[:1024],
         }
         traceback.print_exception(error)
-    _write_json(run_root / "fault-status.json", fault_transport.fault_status)
-    _write_json(run_root / "result.json", result_data)
+    _write_json(output_dir / "fault-status.json", fault_transport.fault_status)
+    _write_json(output_dir / "result.json", result_data)
     if error is not None:
         raise error
 
@@ -584,10 +578,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--role", choices=("initiator", "participant"))
     parser.add_argument("--worker-index", type=int)
     parser.add_argument("--region")
-    parser.add_argument("--run-root", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--source-root", type=Path)
     parser.add_argument("--axl-bridge-url", default="http://127.0.0.1:9302")
-    parser.add_argument("--bootstrap-uri")
     parser.add_argument("--invitation-path", type=Path)
     parser.add_argument("--axl-build-record", type=Path, default=None)
     parser.add_argument("--start-gate-path", type=Path, default=None)
@@ -610,9 +603,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--role": args.role,
         "--worker-index": args.worker_index,
         "--region": args.region,
-        "--run-root": args.run_root,
+        "--output-dir": args.output_dir,
         "--source-root": args.source_root,
-        "--bootstrap-uri": args.bootstrap_uri,
         "--invitation-path": args.invitation_path,
     }
     missing = [name for name, value in required.items() if value is None]

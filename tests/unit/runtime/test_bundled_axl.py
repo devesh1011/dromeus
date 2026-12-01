@@ -6,14 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from dromeus import DraftError, make_draft
+from dromeus import PlanError, make_plan
 from dromeus import application as application_module
 from dromeus.application import bundled_axl_version, load_draft
 from examples.custom_training import task
 
 
 def _draft(path: Path, axl_version: str | None = None) -> str:
-    make_draft(
+    make_plan(
         task(),
         path,
         run_id="bundled-axl",
@@ -53,5 +53,5 @@ def test_without_a_bundled_axl_the_version_must_be_named(
 ) -> None:
     monkeypatch.setattr(application_module, "bundled_axl_version", lambda: None)
 
-    with pytest.raises(DraftError, match="no AXL is bundled"):
+    with pytest.raises(PlanError, match="no AXL is bundled"):
         _draft(tmp_path / "draft.yaml")

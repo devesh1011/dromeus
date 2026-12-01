@@ -24,7 +24,7 @@ from dromeus.application import (
     prepare_task,
     prepare_trainer,
 )
-from dromeus.errors import DraftError
+from dromeus.errors import PlanError
 from dromeus.manifests.canonical import canonical_hash, canonical_json
 from dromeus.manifests.models import DraftRunSpec, SealedManifest
 from dromeus.membership.formation import (
@@ -104,11 +104,11 @@ def test_custom_regression_through_public_node_api(
 
     monkeypatch.setattr(node_module, "AXLTransport", transport)
     draft = application_draft(compressed=compressed)
-    draft_path = tmp_path / "draft.json"
+    plan_path = tmp_path / "draft.json"
     if omit_algorithm:
-        draft_path.write_text(draft.model_dump_json(exclude={"algorithm_id"}))
+        plan_path.write_text(draft.model_dump_json(exclude={"algorithm_id"}))
     else:
-        draft_path.write_bytes(canonical_json(draft))
+        plan_path.write_bytes(canonical_json(draft))
     locals_ = [
         LocalRegression(draft, local_file(tmp_path / f"data-{rank}.npz", rank))
         for rank in range(4)
@@ -130,11 +130,10 @@ def test_custom_regression_through_public_node_api(
                             role=NodeRole.INITIATOR
                             if rank == 0
                             else NodeRole.PARTICIPANT,
-                            draft_path=draft_path,
+                            plan_path=plan_path,
                             axl_bridge_url=f"http://127.0.0.1:{9100 + rank}",
-                            run_root=tmp_path / f"node-{rank}",
+                            output_dir=tmp_path / f"node-{rank}",
                             invitation_path=tmp_path / "invitation.json",
-                            bootstrap_uri="axl://custom-regression",
                         ),
                         prepare_training=factory_for(rank),
                     )
@@ -246,7 +245,7 @@ def test_shared_definition_mismatch_rejected(
     tmp_path: Path, change: dict[str, object], message: str
 ) -> None:
     local = local_data(local_file(tmp_path / "data.npz"))
-    with pytest.raises(DraftError, match=message):
+    with pytest.raises(PlanError, match=message):
         prepare_task(
             draft=application_draft(),
             task=replace(example_task(), **change),
@@ -455,7 +454,7 @@ def test_actual_sealed_policy_is_checked_before_ready_and_build(
                 changed, canonical_hash(changed), result.checkpoint_path
             ),
             local_public_key="peer-0",
-            run_root=tmp_path / "run",
+            output_dir=tmp_path / "run",
         )
 
 

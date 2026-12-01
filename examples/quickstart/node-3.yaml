@@ -1,8 +1,7 @@
 # Quickstart node 3; its AXL node is axl-3.json.
 role: participant
-draft_path: runs/quickstart/draft.yaml
+plan_path: runs/quickstart/plan.yaml
 axl_bridge_url: http://127.0.0.1:9204
-run_root: runs/quickstart/node-3
+output_dir: runs/quickstart/node-3
 invitation_path: runs/quickstart/invitation.json
-bootstrap_uri: axl://quickstart
 invitation_timeout_seconds: 120

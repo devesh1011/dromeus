@@ -59,7 +59,7 @@ training:
   initialization: public_untrained
   evaluation_provenance: public_fixed_holdout
   task_definition_hash: 5d90a065ea365b3373839b825a568abd17abb36b44199e61caf6832f885dd205
-  implementation_hash: 69b6feeebbfd7e15a6a684660a86efc5810867543a247c7a796d9f1e4f476487
+  implementation_hash: e6996d5eb3810737d4d7e647ef6f0fdbada5b61bcb71854eae729bd1533e04c9
   batch_definition_hash: 3aa9c32f06eabc7f1ab1737b340ccb1f5003857fb5383d035f8cc1ab3f79bc89
   loss_definition_hash: 4668e124eae8ecf98f2a6d1f3636e1459d89e64380ec9874a8119fd5463a068a
   record_unit: example

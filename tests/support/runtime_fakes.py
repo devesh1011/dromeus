@@ -68,13 +68,12 @@ class LifecycleRuntime(NodeRuntime):
     def __init__(self, result: FormationResult) -> None:
         self.result = result
         self.events: list[str] = []
-        self._failure = FailureConfig.for_run_root(result.checkpoint_path.parent)
+        self._failure = FailureConfig.for_output_dir(result.checkpoint_path.parent)
         self._training = None
 
     async def initiate(
         self,
         *,
-        bootstrap_uri: str,
         checkpoint_path: Path,
         tensor_schema: TensorSchema,
         enrollment_expires_at: datetime | None = None,

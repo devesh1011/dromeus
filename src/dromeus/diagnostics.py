@@ -1,7 +1,7 @@
 """Check whether this machine is ready to run a node, without training.
 
 `dromeus doctor` prints the findings from `diagnose`. Each check looks at one
-thing (the node config, the draft, the AXL build and bridge, peer links, the
+thing (the node config, the plan, the AXL build and bridge, peer links, the
 invitation, the clock) and records what it saw. A finding that is not OK
 carries one line telling the user what to do. Nothing here joins a group or
 trains a model.
@@ -28,7 +28,7 @@ from dromeus.application import (
     load_draft,
     require_task_matches,
 )
-from dromeus.errors import ConfigError, DraftError, DromeusError, TaskError, one_line
+from dromeus.errors import ConfigError, DromeusError, PlanError, TaskError, one_line
 from dromeus.manifests.canonical import canonical_hash
 from dromeus.manifests.models import DraftRunSpec, Invitation
 from dromeus.node import NodeConfig, NodeRole, load_node_config
@@ -58,16 +58,16 @@ class Finding:
 
 
 CONFIG_FIX = (
-    "Correct the node config fields named in the error: role, draft_path, "
-    "axl_bridge_url, run_root, invitation_path, bootstrap_uri."
+    "Correct the node config fields named in the error: role, plan_path, "
+    "axl_bridge_url, output_dir, invitation_path."
 )
-DRAFT_FIX = (
-    "Point draft_path at the group's draft file, and install the Dromeus and "
+PLAN_FIX = (
+    "Point plan_path at the group's plan file, and install the Dromeus and "
     "PyTorch versions it names."
 )
 TASK_FIX = (
-    "The draft was made from a different task definition; regenerate it with "
-    "make_draft from this task, or use the group's task code."
+    "The plan was made from a different task definition; regenerate it with "
+    "make_plan from this task, or use the group's task code."
 )
 BRIDGE_FIX = (
     "Start the AXL node on this machine and make sure its API port matches "
@@ -87,12 +87,8 @@ INVITATION_MISSING_FIX = (
 INVITATION_INVALID_FIX = (
     "Copy the initiator's invitation file again, completely, to invitation_path."
 )
-INVITATION_BOOTSTRAP_FIX = (
-    "Set bootstrap_uri in the node config to the initiator's bootstrap URI, or ask "
-    "for an invitation made for this one."
-)
-INVITATION_DRAFT_FIX = (
-    "Use the same draft file as the initiator, or ask the initiator for an "
+INVITATION_PLAN_FIX = (
+    "Use the same plan file as the initiator, or ask the initiator for an "
     "invitation made from yours."
 )
 INVITATION_EXPIRED_FIX = (
@@ -139,7 +135,7 @@ async def diagnose(
 ) -> list[Finding]:
     """Run the checks in order and return one finding per check that ran.
 
-    A bad config stops everything. A bad draft skips the checks that need it,
+    A bad config stops everything. A bad plan skips the checks that need it,
     and an unreachable bridge skips the node key and peer checks.
     """
     try:
@@ -150,8 +146,8 @@ async def diagnose(
         Finding("config", Status.OK, f"{config_path} is valid; role {config.role}")
     ]
 
-    draft_finding, draft = _check_draft(config.draft_path)
-    findings.append(draft_finding)
+    plan_finding, draft = _check_plan(config.plan_path)
+    findings.append(plan_finding)
     if draft is not None and task is not None:
         findings.append(_check_task(draft, task))
     if draft is not None:
@@ -170,23 +166,23 @@ async def diagnose(
     return findings
 
 
-def _check_draft(draft_path: Path) -> tuple[Finding, DraftRunSpec | None]:
+def _check_plan(plan_path: Path) -> tuple[Finding, DraftRunSpec | None]:
     try:
-        draft = load_draft(draft_path)
+        draft = load_draft(plan_path)
         check_environment(draft)
     except (DromeusError, ValueError, yaml.YAMLError) as error:
-        return Finding("draft", Status.FAIL, one_line(str(error)), DRAFT_FIX), None
+        return Finding("plan", Status.FAIL, one_line(str(error)), PLAN_FIX), None
     detail = (
         f"run {draft.run_id}: {draft.participant_count} participants, "
         f"{draft.round_count} rounds"
     )
-    return Finding("draft", Status.OK, detail), draft
+    return Finding("plan", Status.OK, detail), draft
 
 
 def _check_task(draft: DraftRunSpec, task: TrainingTask) -> Finding:
     try:
         require_task_matches(draft, task)
-    except DraftError as error:
+    except PlanError as error:
         return Finding("task", Status.FAIL, one_line(str(error)), TASK_FIX)
     except TaskError as error:
         return Finding(
@@ -195,7 +191,7 @@ def _check_task(draft: DraftRunSpec, task: TrainingTask) -> Finding:
             one_line(str(error)),
             "Fix the task definition in the --task module so it can be described.",
         )
-    return Finding("task", Status.OK, "draft matches this task")
+    return Finding("task", Status.OK, "plan matches this task")
 
 
 def _check_axl_build(draft: DraftRunSpec) -> Finding:
@@ -203,10 +199,10 @@ def _check_axl_build(draft: DraftRunSpec) -> Finding:
     bundled = bundled_axl_version()
     if bundled == pinned:
         return Finding(
-            "axl build", Status.OK, f"draft pins AXL {pinned}, the bundled build"
+            "axl build", Status.OK, f"plan pins AXL {pinned}, the bundled build"
         )
     detail = (
-        f"draft pins AXL {pinned}; "
+        f"plan pins AXL {pinned}; "
         + ("no AXL is bundled here" if bundled is None else f"bundled is {bundled}")
     )
     return Finding(
@@ -286,20 +282,12 @@ def _check_invitation(config: NodeConfig, draft: DraftRunSpec) -> Finding:
             f"{path} is incomplete or invalid: {one_line(str(error))}",
             INVITATION_INVALID_FIX,
         )
-    if invitation.bootstrap_uri != config.bootstrap_uri:
-        return Finding(
-            "invitation",
-            Status.FAIL,
-            f"invitation is for bootstrap {invitation.bootstrap_uri}; "
-            f"node config says {config.bootstrap_uri}",
-            INVITATION_BOOTSTRAP_FIX,
-        )
     if invitation.draft_hash != canonical_hash(draft):
         return Finding(
             "invitation",
             Status.FAIL,
-            "invitation was made from a different draft than draft_path",
-            INVITATION_DRAFT_FIX,
+            "invitation was made from a different plan than plan_path",
+            INVITATION_PLAN_FIX,
         )
     now = datetime.now(UTC)
     expires_at = invitation.enrollment_expires_at

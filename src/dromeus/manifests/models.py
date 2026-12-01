@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from dromeus.errors import DraftError
+from dromeus.errors import PlanError
 from dromeus.protocol.models import (
     CHUNK_FRAMING_BYTES,
     AlgorithmId,
@@ -50,7 +50,7 @@ PackageVersion = Annotated[
 NodeIndex = Annotated[int, Field(ge=0, lt=MAX_PARTICIPANT_COUNT)]
 
 
-class ParticipantCountError(DraftError):
+class ParticipantCountError(PlanError):
     """A run member count is outside the supported fixed-group range."""
 
 
@@ -605,7 +605,6 @@ class Invitation(DomainModel):
     protocol_version: Literal[1] = PROTOCOL_VERSION
     run_id: RunId
     initiator_public_key: PublicKey
-    bootstrap_uri: Annotated[str, StringConstraints(min_length=1, max_length=2048)]
     draft_hash: Sha256
     expected_participant_count: Annotated[
         int,

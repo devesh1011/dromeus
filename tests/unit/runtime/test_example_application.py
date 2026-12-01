@@ -12,11 +12,11 @@ EXAMPLES = REPO_ROOT / "examples"
 
 
 def test_example_draft_matches_example_task() -> None:
-    draft = load_draft(EXAMPLES / "custom-regression-draft.yaml")
+    draft = load_draft(EXAMPLES / "custom-regression-plan.yaml")
     require_task_matches(draft, task())
 
 
 def test_example_node_config_loads_and_points_at_example_draft() -> None:
     config = load_node_config(EXAMPLES / "node.yaml")
 
-    assert config.draft_path.as_posix() == "examples/custom-regression-draft.yaml"
+    assert config.plan_path.as_posix() == "examples/custom-regression-plan.yaml"

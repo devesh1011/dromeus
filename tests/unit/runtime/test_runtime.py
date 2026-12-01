@@ -73,7 +73,6 @@ def test_runtime_lifecycle_fails_ready_hook_before_run(tmp_path: Path) -> None:
         asyncio.run(
             runtime.run_to_completion(
                 formation=InitiatorFormation(
-                    bootstrap_uri="axl://bootstrap",
                     checkpoint_path=result.checkpoint_path,
                     tensor_schema=manifest.tensor_schema,
                 ),
@@ -122,7 +121,6 @@ def test_runtime_lifecycle_does_not_fail_after_completion_hook(
         asyncio.run(
             runtime.run_to_completion(
                 formation=InitiatorFormation(
-                    bootstrap_uri="axl://bootstrap",
                     checkpoint_path=result.checkpoint_path,
                     tensor_schema=manifest.tensor_schema,
                 ),
@@ -291,17 +289,15 @@ async def _test_runtime_runs_training_after_in_memory_formation(
                 environment=manifest.environment,
                 dataset=manifest.dataset,
                 artifact_root=tmp_path / f"artifacts-{index}",
-                failure=FailureConfig.for_run_root(tmp_path / f"failure-{index}"),
+                failure=FailureConfig.for_output_dir(tmp_path / f"failure-{index}"),
             )
         )
     invitation = create_invitation(
         draft=draft,
         initiator_public_key=await transports[0].local_public_key(),
-        bootstrap_uri="axl://bootstrap",
     )
     formations = [
         InitiatorFormation(
-            bootstrap_uri="axl://bootstrap",
             checkpoint_path=checkpoint,
             tensor_schema=manifest.tensor_schema,
         ),
@@ -455,13 +451,11 @@ async def _test_runtime_persists_and_broadcasts_failure_before_run(
     invitation = create_invitation(
         draft=draft,
         initiator_public_key=await transports[0].local_public_key(),
-        bootstrap_uri="axl://bootstrap",
     )
     try:
         results = await asyncio.wait_for(
             asyncio.gather(
                 nodes[0].initiate(
-                    bootstrap_uri="axl://bootstrap",
                     checkpoint_path=checkpoint,
                     tensor_schema=manifest.tensor_schema,
                 ),

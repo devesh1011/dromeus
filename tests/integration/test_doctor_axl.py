@@ -10,7 +10,7 @@ import yaml
 from examples.custom_training import task
 from support.local_axl import AXL_SKIP_REASON, axl_binary, local_axl_cluster
 
-from dromeus import make_draft
+from dromeus import make_plan
 from dromeus.application import bundled_axl_version
 from dromeus.diagnostics import Status, diagnose
 
@@ -21,7 +21,7 @@ def test_doctor_passes_on_a_connected_axl_node(tmp_path: Path) -> None:
     binary = axl_binary()
     assert binary is not None
     draft = tmp_path / "draft.yaml"
-    make_draft(
+    make_plan(
         task(),
         draft,
         run_id="doctor-axl",
@@ -38,11 +38,10 @@ def test_doctor_passes_on_a_connected_axl_node(tmp_path: Path) -> None:
                 yaml.safe_dump(
                     {
                         "role": "initiator",
-                        "draft_path": str(draft),
+                        "plan_path": str(draft),
                         "axl_bridge_url": nodes[0].bridge_url,
-                        "run_root": str(tmp_path / "run"),
+                        "output_dir": str(tmp_path / "run"),
                         "invitation_path": str(tmp_path / "invitation.json"),
-                        "bootstrap_uri": "axl://doctor",
                     }
                 )
             )
@@ -55,7 +54,7 @@ def test_doctor_passes_on_a_connected_axl_node(tmp_path: Path) -> None:
 
     assert [(check, status) for check, status, _ in findings] == [
         ("config", Status.OK),
-        ("draft", Status.OK),
+        ("plan", Status.OK),
         ("task", Status.OK),
         ("axl build", Status.OK if bundled_axl_version() else Status.WARN),
         ("axl bridge", Status.OK),

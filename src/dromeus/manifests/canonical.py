@@ -20,7 +20,7 @@ from safetensors.numpy import (
     save_file as _save_file,  # pyright: ignore[reportUnknownVariableType]
 )
 
-from dromeus.errors import DraftError
+from dromeus.errors import PlanError
 from dromeus.manifests.models import (
     DraftRunSpec,
     OpaqueUpdateBundleMetadata,
@@ -67,9 +67,9 @@ def validate_sealed_draft(
     )
     actual = canonical_hash(draft)
     if actual != manifest.draft_hash:
-        raise DraftError("sealed draft fields do not match the claimed draft hash")
+        raise PlanError("sealed draft fields do not match the claimed draft hash")
     if expected_draft_hash is not None and actual != expected_draft_hash:
-        raise DraftError("sealed draft does not match the expected local draft")
+        raise PlanError("sealed draft does not match the expected local draft")
 
 
 def update_bundle_digest(metadata: OpaqueUpdateBundleMetadata) -> str:
@@ -121,7 +121,7 @@ def parse_bundle_metadata(path: Path) -> OpaqueUpdateBundleMetadata:
     """Decode and validate current bundle metadata from its carrier artifact."""
     values = load_safetensors(str(path))
     if set(values) != {"metadata"} or values["metadata"].dtype != np.dtype(np.int8):
-        raise DraftError("invalid update bundle metadata artifact")
+        raise PlanError("invalid update bundle metadata artifact")
     payload = np.ascontiguousarray(values["metadata"]).view(np.uint8).tobytes()
     return OpaqueUpdateBundleMetadata.model_validate_json(payload)
 
@@ -129,13 +129,13 @@ def parse_bundle_metadata(path: Path) -> OpaqueUpdateBundleMetadata:
 def parse_draft_yaml(source: str | bytes | Path) -> DraftRunSpec:
     """Parse and validate a draft from YAML text or a file path.
 
-    Raises `DraftError` for malformed YAML or invalid draft fields.
+    Raises `PlanError` for malformed YAML or invalid draft fields.
     """
     text = source.read_text() if isinstance(source, Path) else source
     try:
         return DraftRunSpec.model_validate(yaml.safe_load(text))
     except (yaml.YAMLError, ValidationError) as error:
-        raise DraftError(f"invalid draft: {error}") from error
+        raise PlanError(f"invalid draft: {error}") from error
 
 
 def parse_sealed_json(data: str | bytes) -> SealedManifest:
@@ -148,10 +148,10 @@ def validate_sealed_expectation(
 ) -> None:
     """Reject a formed manifest that differs from machine-local preflight input."""
     if manifest.draft_hash != expectation.draft_hash:
-        raise DraftError("sealed manifest draft does not match expectation")
+        raise PlanError("sealed manifest draft does not match expectation")
     if manifest.participants != expectation.participants:
-        raise DraftError("sealed manifest membership does not match expectation")
+        raise PlanError("sealed manifest membership does not match expectation")
     if manifest.initial_checkpoint_hash != expectation.initial_checkpoint_hash:
-        raise DraftError("sealed manifest checkpoint does not match expectation")
+        raise PlanError("sealed manifest checkpoint does not match expectation")
     if canonical_hash(manifest.tensor_schema) != expectation.tensor_schema_hash:
-        raise DraftError("sealed manifest tensor schema does not match expectation")
+        raise PlanError("sealed manifest tensor schema does not match expectation")

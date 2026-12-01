@@ -27,11 +27,10 @@ def test_load_node_config_validates_frozen_initiator_inputs(tmp_path: Path) -> N
         "\n".join(
             (
                 "role: initiator",
-                f"draft_path: {tmp_path / 'draft.yaml'}",
+                f"plan_path: {tmp_path / 'draft.yaml'}",
                 "axl_bridge_url: http://127.0.0.1:9002",
-                f"run_root: {tmp_path / 'run'}",
+                f"output_dir: {tmp_path / 'run'}",
                 f"invitation_path: {tmp_path / 'invitation.json'}",
-                "bootstrap_uri: tls://bootstrap.example:9000",
             )
         ),
         encoding="utf-8",
@@ -41,7 +40,7 @@ def test_load_node_config_validates_frozen_initiator_inputs(tmp_path: Path) -> N
 
     assert config.role is NodeRole.INITIATOR
     assert config.axl_bridge_url == "http://127.0.0.1:9002"
-    assert config.run_root == tmp_path / "run"
+    assert config.output_dir == tmp_path / "run"
 
     config_path.write_text(
         config_path.read_text(encoding="utf-8") + "\nextra: rejected\n",
@@ -57,11 +56,10 @@ def test_load_node_config_rejects_non_loopback_axl_bridge(tmp_path: Path) -> Non
         "\n".join(
             (
                 "role: participant",
-                f"draft_path: {tmp_path / 'draft.yaml'}",
+                f"plan_path: {tmp_path / 'draft.yaml'}",
                 "axl_bridge_url: http://worker.example:9002",
-                f"run_root: {tmp_path / 'run'}",
+                f"output_dir: {tmp_path / 'run'}",
                 f"invitation_path: {tmp_path / 'invitation.json'}",
-                "bootstrap_uri: tls://bootstrap.example:9000",
             )
         ),
         encoding="utf-8",
@@ -92,13 +90,12 @@ def test_run_node_uses_deep_runtime_lifecycle(
         "pytorch_version": pytorch_version,
     }
     draft = DraftRunSpec.model_validate(draft_data)
-    draft_path = tmp_path / "draft.yaml"
-    draft_path.write_text(draft.model_dump_json(), encoding="utf-8")
+    plan_path = tmp_path / "draft.yaml"
+    plan_path.write_text(draft.model_dump_json(), encoding="utf-8")
     invitation_path = tmp_path / "invitation.json"
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="tls://bootstrap.example:9000",
     )
     invitation_path.write_text(invitation.model_dump_json(), encoding="utf-8")
     captured: dict[str, object] = {}
@@ -154,11 +151,10 @@ def test_run_node_uses_deep_runtime_lifecycle(
     monkeypatch.setattr(node_module, "NodeRuntime", FakeRuntime)
     config = node_module.NodeConfig(
         role=NodeRole.PARTICIPANT,
-        draft_path=draft_path,
+        plan_path=plan_path,
         axl_bridge_url="http://127.0.0.1:9002",
-        run_root=tmp_path / "run",
+        output_dir=tmp_path / "run",
         invitation_path=invitation_path,
-        bootstrap_uri="tls://bootstrap.example:9000",
     )
 
     asyncio.run(
@@ -200,18 +196,17 @@ def test_enrollment_window_is_an_initiator_setting(tmp_path: Path) -> None:
         return "\n".join(
             (
                 f"role: {role}",
-                f"draft_path: {tmp_path / 'draft.yaml'}",
+                f"plan_path: {tmp_path / 'draft.yaml'}",
                 "axl_bridge_url: http://127.0.0.1:9002",
-                f"run_root: {tmp_path / 'run'}",
+                f"output_dir: {tmp_path / 'run'}",
                 f"invitation_path: {tmp_path / 'invitation.json'}",
-                "bootstrap_uri: tls://bootstrap.example:9000",
-                "enrollment_window_seconds: 600",
+                "join_window_seconds: 600",
             )
         )
 
     config_path = tmp_path / "node.yaml"
     config_path.write_text(config_text("initiator"), encoding="utf-8")
-    assert load_node_config(config_path).enrollment_window_seconds == 600
+    assert load_node_config(config_path).join_window_seconds == 600
 
     config_path.write_text(config_text("participant"), encoding="utf-8")
     with pytest.raises(ConfigError, match="initiator only"):
@@ -237,8 +232,8 @@ def test_initiator_writes_and_enforces_its_enrollment_window(
         "dromeus_version": dromeus_version,
         "pytorch_version": pytorch_version,
     }
-    draft_path = tmp_path / "draft.yaml"
-    draft_path.write_text(
+    plan_path = tmp_path / "draft.yaml"
+    plan_path.write_text(
         DraftRunSpec.model_validate(draft_data).model_dump_json(), encoding="utf-8"
     )
     captured: dict[str, object] = {}
@@ -275,12 +270,11 @@ def test_initiator_writes_and_enforces_its_enrollment_window(
     monkeypatch.setattr(node_module, "NodeRuntime", FakeRuntime)
     config = node_module.NodeConfig(
         role=NodeRole.INITIATOR,
-        draft_path=draft_path,
+        plan_path=plan_path,
         axl_bridge_url="http://127.0.0.1:9002",
-        run_root=tmp_path / "run",
+        output_dir=tmp_path / "run",
         invitation_path=tmp_path / "invitation.json",
-        bootstrap_uri="tls://bootstrap.example:9000",
-        enrollment_window_seconds=600,
+        join_window_seconds=600,
     )
     before = datetime.now(UTC)
 
@@ -319,7 +313,6 @@ def test_participant_waits_for_a_completely_copied_invitation(tmp_path: Path) ->
     invitation = create_invitation(
         draft=DraftRunSpec.model_validate(values),
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
     )
     path = tmp_path / "invitation.json"
     path.write_bytes(b"")  # created, not yet written

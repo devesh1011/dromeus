@@ -4,7 +4,7 @@ import pytest
 
 from dromeus.errors import (
     ConfigError,
-    DraftError,
+    PlanError,
     DromeusError,
     FormationError,
     PrivacyError,
@@ -30,7 +30,7 @@ from dromeus.transport.transfer import TransferError
     [
         (ConfigError, ValueError),
         (TaskError, ValueError),
-        (DraftError, ValueError),
+        (PlanError, ValueError),
         (PrivacyError, ValueError),
         (FormationError, RuntimeError),
         (RunError, RuntimeError),
@@ -59,7 +59,7 @@ def test_public_errors_follow_builtin_convention(
         (ConsensusSketchError, RunError),
         (EvidenceError, RunError),
         (ReadyValidationError, FormationError),
-        (ParticipantCountError, DraftError),
+        (ParticipantCountError, PlanError),
     ],
 )
 def test_internal_errors_are_caught_as_public_errors(

@@ -83,8 +83,8 @@ def _line(record: Mapping[str, object]) -> bytes:
     )
 
 
-def _log_path(run_root: Path) -> Path:
-    return run_root / "logs" / "dromeus.jsonl"
+def _log_path(output_dir: Path) -> Path:
+    return output_dir / "logs" / "dromeus.jsonl"
 
 
 def test_parse_maps_lifecycle_events() -> None:

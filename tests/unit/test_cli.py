@@ -14,7 +14,7 @@ from dromeus import cli
 from dromeus.cli import ExitCode, exit_code_for, load_task, main
 from dromeus.errors import (
     ConfigError,
-    DraftError,
+    PlanError,
     DromeusError,
     FormationError,
     PrivacyError,
@@ -36,7 +36,7 @@ def in_repo(monkeypatch: pytest.MonkeyPatch) -> None:
     ("error", "code"),
     [
         (ConfigError("x"), ExitCode.INVALID_INPUT),
-        (DraftError("x"), ExitCode.INVALID_INPUT),
+        (PlanError("x"), ExitCode.INVALID_INPUT),
         (TaskError("x"), ExitCode.INVALID_INPUT),
         (PrivacyError("x"), ExitCode.INVALID_INPUT),
         (FormationError("x"), ExitCode.FORMATION_FAILED),
@@ -65,11 +65,10 @@ def test_exit_code_values_are_stable() -> None:
 def _node_config(tmp_path: Path, **overrides: object) -> Path:
     values: dict[str, object] = {
         "role": "initiator",
-        "draft_path": str(tmp_path / "draft.yaml"),
+        "plan_path": str(tmp_path / "draft.yaml"),
         "axl_bridge_url": "http://127.0.0.1:9002",
-        "run_root": str(tmp_path / "run"),
+        "output_dir": str(tmp_path / "run"),
         "invitation_path": str(tmp_path / "invitation.json"),
-        "bootstrap_uri": "tls://bootstrap.example:9000",
     }
     values.update(overrides)
     path = tmp_path / "node.yaml"
@@ -115,7 +114,7 @@ def test_unexpected_errors_name_their_type_and_point_at_debug(
 
     monkeypatch.setattr(cli, "load_task", broken)
 
-    code = main(["check", "--draft", str(tmp_path / "d.yaml"), "--task", "m:f"])
+    code = main(["check", "--plan", str(tmp_path / "d.yaml"), "--task", "m:f"])
 
     err = capsys.readouterr().err
     assert code == ExitCode.ERROR
@@ -186,7 +185,7 @@ def test_draft_then_check_round_trip(
 
     code = main(
         [
-            "draft",
+            "plan",
             str(draft),
             "--task",
             EXAMPLE_TASK,
@@ -206,13 +205,13 @@ def test_draft_then_check_round_trip(
     assert values["run_id"] == "cli-test"
     assert values["environment"]["axl_version"] == "bundled-axl"
 
-    code = main(["check", "--draft", str(draft), "--task", EXAMPLE_TASK])
+    code = main(["check", "--plan", str(draft), "--task", EXAMPLE_TASK])
 
     out = capsys.readouterr().out
     assert code == ExitCode.OK
     assert "matches this task and machine" in out
-    digest = drafted.rsplit("draft hash ", 1)[1].strip()
-    assert f"draft hash: {digest}" in out
+    digest = drafted.rsplit("plan hash ", 1)[1].strip()
+    assert f"plan hash: {digest}" in out
 
 
 def test_check_names_what_differs(
@@ -221,9 +220,9 @@ def test_check_names_what_differs(
     draft = tmp_path / "draft.yaml"
     from examples.custom_training import task
 
-    from dromeus import make_draft
+    from dromeus import make_plan
 
-    make_draft(
+    make_plan(
         task(),
         draft,
         run_id="cli-test",
@@ -236,14 +235,14 @@ def test_check_names_what_differs(
     values["training"]["loss_definition_hash"] = "0" * 64
     draft.write_text(yaml.safe_dump(values))
 
-    code = main(["check", "--draft", str(draft), "--task", EXAMPLE_TASK])
+    code = main(["check", "--plan", str(draft), "--task", EXAMPLE_TASK])
 
     assert code == ExitCode.INVALID_INPUT
     assert "loss_definition_hash" in capsys.readouterr().err
 
 
-def _write_log(run_root: Path, *, fail: bool) -> None:
-    sink = JsonlEventSink(event_log_path(run_root))
+def _write_log(output_dir: Path, *, fail: bool) -> None:
+    sink = JsonlEventSink(event_log_path(output_dir))
     emit_event("node_start", run_id="r", role="initiator", sink=sink)
     emit_event("node_ready", run_id="r", manifest_hash="a" * 64, sink=sink)
     emit_event(
@@ -274,7 +273,7 @@ def test_watch_prints_rounds_and_completion(
 ) -> None:
     _write_log(tmp_path, fail=False)
 
-    code = main(["watch", "--run-root", str(tmp_path), "--once"])
+    code = main(["watch", "--output-dir", str(tmp_path), "--once"])
 
     assert code == ExitCode.OK
     assert capsys.readouterr().out.splitlines() == [
@@ -305,7 +304,7 @@ def test_watch_shows_a_round_the_node_sat_out(
     )
     emit_event("node_complete", run_id="r", committed_rounds=5, sink=sink)
 
-    assert main(["watch", "--run-root", str(tmp_path), "--once"]) == ExitCode.OK
+    assert main(["watch", "--output-dir", str(tmp_path), "--once"]) == ExitCode.OK
     assert capsys.readouterr().out.splitlines()[0] == (
         "round     4  loss 0.25  1.5s  sat out"
     )
@@ -316,7 +315,7 @@ def test_watch_exits_with_run_failed(
 ) -> None:
     _write_log(tmp_path, fail=True)
 
-    code = main(["watch", "--run-root", str(tmp_path), "--once"])
+    code = main(["watch", "--output-dir", str(tmp_path), "--once"])
 
     assert code == ExitCode.RUN_FAILED
     assert capsys.readouterr().out.splitlines()[-1] == (
@@ -332,7 +331,7 @@ def test_watch_exits_when_the_node_stopped_without_a_result(
     sink = JsonlEventSink(event_log_path(tmp_path))
     emit_event("node_start", run_id="r", role="initiator", sink=sink)
 
-    code = main(["watch", "--run-root", str(tmp_path)])
+    code = main(["watch", "--output-dir", str(tmp_path)])
 
     assert code == ExitCode.RUN_FAILED
     assert capsys.readouterr().out.splitlines()[-1] == (
@@ -343,7 +342,7 @@ def test_watch_exits_when_the_node_stopped_without_a_result(
 def test_watch_without_a_log_is_an_input_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = main(["watch", "--run-root", str(tmp_path), "--once"])
+    code = main(["watch", "--output-dir", str(tmp_path), "--once"])
 
     assert code == ExitCode.INVALID_INPUT
     assert "event log not found" in capsys.readouterr().err
@@ -394,9 +393,9 @@ def test_malformed_draft_is_an_input_error(
     draft = tmp_path / "draft.yaml"
     from examples.custom_training import task
 
-    from dromeus import make_draft
+    from dromeus import make_plan
 
-    make_draft(
+    make_plan(
         task(),
         draft,
         run_id="cli-test",
@@ -410,7 +409,7 @@ def test_malformed_draft_is_an_input_error(
     end = text.index("\n", start)
     draft.write_text(text[:start] + "  loss_definition_hash: " + "0" * 64 + text[end:])
 
-    code = main(["check", "--draft", str(draft), "--task", EXAMPLE_TASK])
+    code = main(["check", "--plan", str(draft), "--task", EXAMPLE_TASK])
 
     err = capsys.readouterr().err
     assert code == ExitCode.INVALID_INPUT
@@ -440,4 +439,4 @@ def test_run_with_a_missing_draft_is_an_input_error(
     )
 
     assert code == ExitCode.INVALID_INPUT
-    assert "cannot read draft" in capsys.readouterr().err
+    assert "cannot read plan" in capsys.readouterr().err

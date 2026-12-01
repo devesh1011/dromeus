@@ -1,8 +1,8 @@
 """Regression where each node trains on its own NPZ file.
 
-Write the shared draft once, on one machine:
+Write the shared plan once, on one machine:
 
-    dromeus draft examples/custom-regression-draft.yaml \\
+    dromeus plan examples/custom-regression-plan.yaml \\
         --task examples.custom_training:task --run-id custom-regression \\
         --num-nodes 4 --num-rounds 20 --steps-per-round 10
 

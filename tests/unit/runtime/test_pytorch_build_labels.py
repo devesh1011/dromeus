@@ -13,7 +13,7 @@ import pytest
 import torch
 from examples.custom_training import local_data, task
 
-from dromeus import DraftError, check_draft, make_draft
+from dromeus import PlanError, check_plan, make_plan
 from dromeus.application import load_draft, prepare_task
 
 
@@ -25,7 +25,7 @@ RELEASE = _release(torch.__version__)
 
 
 def _write_draft(path: Path) -> None:
-    make_draft(task(), path, run_id="builds", num_nodes=4, num_rounds=2,
+    make_plan(task(), path, run_id="builds", num_nodes=4, num_rounds=2,
                steps_per_round=1, axl_version="test-axl")
 
 
@@ -53,7 +53,7 @@ def test_other_build_of_the_same_release_checks_and_prepares(
              targets=np.zeros((8, 1), dtype=np.float32))
 
     monkeypatch.setattr(torch, "__version__", f"{RELEASE}+cu130")
-    check_draft(draft, task())
+    check_plan(draft, task())
     prepare_task(draft=load_draft(draft), task=task(), data=local_data(records))
 
 
@@ -64,5 +64,5 @@ def test_another_release_is_still_refused(
     _write_draft(draft)
 
     monkeypatch.setattr(torch, "__version__", "1.0.0+cpu")
-    with pytest.raises(DraftError, match="PyTorch"):
-        check_draft(draft, task())
+    with pytest.raises(PlanError, match="PyTorch"):
+        check_plan(draft, task())

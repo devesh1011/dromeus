@@ -4,7 +4,7 @@ Every node trains the same `TrainingTask` on its own records and exchanges NoLoC
 updates with one peer per round. Typical use:
 
 1. Define a `TrainingTask` that every node builds identically.
-2. One person writes the shared draft with `make_draft(task, "draft.yaml", ...)`.
+2. One person writes the shared plan with `make_plan(task, "plan.yaml", ...)`.
 3. Each node runs `await Node.from_file("node.yaml").run(task, data=LocalData(...))`.
 
 Only the names exported here are the public, stable API.
@@ -21,15 +21,15 @@ if TYPE_CHECKING:
         LocalData,
         NoLoCo,
         Privacy,
-        check_draft,
+        check_plan,
         code_hash,
-        make_draft,
+        make_plan,
     )
     from dromeus.errors import (
         ConfigError,
-        DraftError,
         DromeusError,
         FormationError,
+        PlanError,
         PrivacyError,
         RunError,
         TaskError,
@@ -47,11 +47,11 @@ _EXPORTS = {
     "LocalData": "dromeus.application",
     "NoLoCo": "dromeus.application",
     "Privacy": "dromeus.application",
-    "check_draft": "dromeus.application",
+    "check_plan": "dromeus.application",
     "code_hash": "dromeus.application",
-    "make_draft": "dromeus.application",
+    "make_plan": "dromeus.application",
     "ConfigError": "dromeus.errors",
-    "DraftError": "dromeus.errors",
+    "PlanError": "dromeus.errors",
     "DromeusError": "dromeus.errors",
     "FormationError": "dromeus.errors",
     "PrivacyError": "dromeus.errors",
@@ -84,7 +84,7 @@ def __dir__() -> list[str]:
 __all__ = [
     "ConfigError",
     "DivergencePolicy",
-    "DraftError",
+    "PlanError",
     "DromeusError",
     "FormationError",
     "LocalData",
@@ -101,7 +101,7 @@ __all__ = [
     "TrainingTask",
     "TransportLimits",
     "__version__",
-    "check_draft",
+    "check_plan",
     "code_hash",
-    "make_draft",
+    "make_plan",
 ]

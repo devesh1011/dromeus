@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from dromeus import diagnostics
-from dromeus.application import installed_versions, load_draft, make_draft
+from dromeus.application import installed_versions, load_draft, make_plan
 from dromeus.diagnostics import Finding, Status, diagnose, system_clock_synchronized
 from dromeus.manifests.canonical import canonical_json
 from dromeus.membership.formation import create_invitation
@@ -20,7 +20,6 @@ from dromeus.training.task import TrainingTask
 from dromeus.transport.interface import TransportError
 from examples.custom_training import task as example_task
 
-BOOTSTRAP = "tls://bootstrap.example:9000"
 BRIDGE_URL = "http://127.0.0.1:9002"
 KEY = "f" * 64
 HEALTHY_TOPOLOGY: dict[str, object] = {
@@ -33,7 +32,7 @@ HEALTHY_TOPOLOGY: dict[str, object] = {
 }
 PARTICIPANT_CHECKS = [
     "config",
-    "draft",
+    "plan",
     "axl build",
     "axl bridge",
     "node key",
@@ -41,7 +40,7 @@ PARTICIPANT_CHECKS = [
     "invitation",
     "clock",
 ]
-NO_DRAFT_CHECKS = ["config", "draft", "axl bridge", "node key", "peers", "clock"]
+NO_PLAN_CHECKS = ["config", "plan", "axl bridge", "node key", "peers", "clock"]
 
 
 def _clock_ok() -> bool | None:
@@ -55,7 +54,7 @@ def bundled_axl(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _write_draft(path: Path, *, rounds: int = 2) -> None:
-    make_draft(
+    make_plan(
         example_task(),
         path,
         run_id="diag-001",
@@ -72,11 +71,10 @@ def _write_config(tmp_path: Path, *, role: str = "participant") -> Path:
         "\n".join(
             (
                 f"role: {role}",
-                f"draft_path: {tmp_path / 'draft.yaml'}",
+                f"plan_path: {tmp_path / 'draft.yaml'}",
                 f"axl_bridge_url: {BRIDGE_URL}",
-                f"run_root: {tmp_path / 'run'}",
+                f"output_dir: {tmp_path / 'run'}",
                 f"invitation_path: {tmp_path / 'invitation.json'}",
-                f"bootstrap_uri: {BOOTSTRAP}",
             )
         ),
         encoding="utf-8",
@@ -89,13 +87,11 @@ def _invitation_bytes(
     *,
     draft_name: str = "draft.yaml",
     expires_in: timedelta | None = timedelta(hours=1),
-    bootstrap_uri: str = BOOTSTRAP,
 ) -> bytes:
     expires_at = None if expires_in is None else datetime.now(UTC) + expires_in
     invitation = create_invitation(
         draft=load_draft(tmp_path / draft_name),
         initiator_public_key="peer-0",
-        bootstrap_uri=bootstrap_uri,
         enrollment_expires_at=expires_at,
     )
     return canonical_json(invitation)
@@ -192,7 +188,7 @@ def test_healthy_participant_passes_every_check(
     assert all(finding.status is Status.OK for finding in findings)
     assert all(finding.fix is None for finding in findings)
     assert (
-        "run diag-001: 4 participants, 2 rounds" in _finding(findings, "draft").detail
+        "run diag-001: 4 participants, 2 rounds" in _finding(findings, "plan").detail
     )
     assert _finding(findings, "peers").detail == "connected to 1 peer(s)"
 
@@ -219,7 +215,7 @@ def test_draft_made_from_the_given_task_passes_the_task_check(
 
     findings = _diagnose(config_path, task=example_task())
 
-    assert _checks(findings)[:3] == ["config", "draft", "task"]
+    assert _checks(findings)[:3] == ["config", "plan", "task"]
     assert _finding(findings, "task").status is Status.OK
 
 
@@ -234,7 +230,7 @@ def test_task_with_other_settings_fails_the_task_check(
 
     finding = _problem(findings, "task")
     assert "batch_size" in finding.detail
-    assert finding.fix is not None and "make_draft" in finding.fix
+    assert finding.fix is not None and "make_plan" in finding.fix
 
 
 def test_draft_for_another_dromeus_version_fails_the_draft_check(
@@ -242,10 +238,10 @@ def test_draft_for_another_dromeus_version_fails_the_draft_check(
 ) -> None:
     config_path = _ready(tmp_path)
     dromeus_version, _ = installed_versions()
-    draft_path = tmp_path / "draft.yaml"
-    text = draft_path.read_text(encoding="utf-8")
+    plan_path = tmp_path / "draft.yaml"
+    text = plan_path.read_text(encoding="utf-8")
     assert f"dromeus_version: {dromeus_version}" in text
-    draft_path.write_text(
+    plan_path.write_text(
         text.replace(f"dromeus_version: {dromeus_version}", "dromeus_version: 0.0.1"),
         encoding="utf-8",
     )
@@ -253,8 +249,8 @@ def test_draft_for_another_dromeus_version_fails_the_draft_check(
 
     findings = _diagnose(config_path, task=example_task())
 
-    assert "Dromeus 0.0.1" in _problem(findings, "draft").detail
-    assert _checks(findings) == NO_DRAFT_CHECKS
+    assert "Dromeus 0.0.1" in _problem(findings, "plan").detail
+    assert _checks(findings) == NO_PLAN_CHECKS
 
 
 def test_missing_draft_skips_the_checks_that_need_it(
@@ -266,8 +262,8 @@ def test_missing_draft_skips_the_checks_that_need_it(
 
     findings = _diagnose(config_path, task=example_task())
 
-    _problem(findings, "draft")
-    assert _checks(findings) == NO_DRAFT_CHECKS
+    _problem(findings, "plan")
+    assert _checks(findings) == NO_PLAN_CHECKS
 
 
 @pytest.mark.parametrize(
@@ -288,7 +284,7 @@ def test_unreachable_bridge_fails_and_skips_node_key_and_peers(
     assert BRIDGE_URL in _problem(findings, "axl bridge").detail
     assert _checks(findings) == [
         "config",
-        "draft",
+        "plan",
         "axl build",
         "axl bridge",
         "invitation",
@@ -386,21 +382,7 @@ def test_invitation_made_from_another_draft_fails(
 
     finding = _problem(_diagnose(config_path), "invitation")
 
-    assert "different draft" in finding.detail
-
-
-def test_invitation_for_another_bootstrap_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config_path = _ready(tmp_path)
-    (tmp_path / "invitation.json").write_bytes(
-        _invitation_bytes(tmp_path, bootstrap_uri="tls://other.example:9000")
-    )
-    _bridge(monkeypatch, HEALTHY_TOPOLOGY)
-
-    finding = _problem(_diagnose(config_path), "invitation")
-
-    assert "other.example" in finding.detail
+    assert "different plan" in finding.detail
 
 
 @pytest.mark.parametrize(
@@ -495,5 +477,5 @@ def test_draft_pinning_another_axl_build_warns(
 
     finding = _problem(findings, "axl build")
     assert finding.status is Status.WARN
-    assert finding.detail == f"draft pins AXL 1.0.0; {expected}"
+    assert finding.detail == f"plan pins AXL 1.0.0; {expected}"
     assert "1.0.0" in (finding.fix or "")

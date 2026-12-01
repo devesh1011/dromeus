@@ -147,7 +147,7 @@ def test_warning_delivery_never_stops_four_runtime_nodes(
                     dataset=draft.dataset,
                     artifact_root=tmp_path / f"formation-{rank}",
                     event_sink=Sink(sink),
-                    failure=FailureConfig.for_run_root(tmp_path / f"failure-{rank}"),
+                    failure=FailureConfig.for_output_dir(tmp_path / f"failure-{rank}"),
                 )
             )
             configs.append(
@@ -159,7 +159,7 @@ def test_warning_delivery_never_stops_four_runtime_nodes(
                 )
             )
         invitation = create_invitation(
-            draft=draft, initiator_public_key="peer-0", bootstrap_uri="axl://test"
+            draft=draft, initiator_public_key="peer-0"
         )
 
         async def node(rank: int) -> None:
@@ -171,7 +171,6 @@ def test_warning_delivery_never_stops_four_runtime_nodes(
 
             outcome = await nodes[rank].run_to_completion(
                 formation=InitiatorFormation(
-                    bootstrap_uri="axl://test",
                     checkpoint_path=checkpoint,
                     tensor_schema=manifest.tensor_schema,
                 )

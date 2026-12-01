@@ -18,7 +18,6 @@ from dromeus.training.versions import torch_release
 PUBLIC_API = (
     "ConfigError",
     "DivergencePolicy",
-    "DraftError",
     "DromeusError",
     "FormationError",
     "LocalData",
@@ -26,6 +25,7 @@ PUBLIC_API = (
     "Node",
     "Optimizer",
     "OptimizerRegistration",
+    "PlanError",
     "Privacy",
     "PrivacyError",
     "PrivacyLedger",
@@ -35,9 +35,9 @@ PUBLIC_API = (
     "TrainingTask",
     "TransportLimits",
     "__version__",
-    "check_draft",
+    "check_plan",
     "code_hash",
-    "make_draft",
+    "make_plan",
 )
 
 
@@ -71,10 +71,10 @@ def _draft(path: Path, task: dromeus.TrainingTask, **settings: object) -> str:
         "axl_version": "1.0.0",
     }
     values.update(settings)
-    return dromeus.make_draft(task, path, **values)  # pyright: ignore[reportArgumentType]
+    return dromeus.make_plan(task, path, **values)  # pyright: ignore[reportArgumentType]
 
 
-def test_make_draft_writes_every_hash_and_check_draft_accepts_same_task(
+def test_make_plan_writes_every_hash_and_check_plan_accepts_same_task(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "draft.yaml"
@@ -93,15 +93,15 @@ def test_make_draft_writes_every_hash_and_check_draft_accepts_same_task(
         installed_versions()
     )
     assert draft.algorithm_config.inner_steps == 2
-    dromeus.check_draft(path, _task())
+    dromeus.check_plan(path, _task())
 
 
-def test_check_draft_names_what_differs_from_the_task(tmp_path: Path) -> None:
+def test_check_plan_names_what_differs_from_the_task(tmp_path: Path) -> None:
     path = tmp_path / "draft.yaml"
     _draft(path, _task(learning_rate=0.01))
 
-    with pytest.raises(dromeus.DraftError, match="optimizer"):
-        dromeus.check_draft(path, _task(learning_rate=0.02))
+    with pytest.raises(dromeus.PlanError, match="optimizer"):
+        dromeus.check_plan(path, _task(learning_rate=0.02))
 
 
 def test_private_draft_derives_horizon_and_poisson_sampling(tmp_path: Path) -> None:
@@ -124,7 +124,7 @@ def test_private_draft_derives_horizon_and_poisson_sampling(tmp_path: Path) -> N
     ]
 
 
-def test_check_draft_refuses_other_installed_versions(tmp_path: Path) -> None:
+def test_check_plan_refuses_other_installed_versions(tmp_path: Path) -> None:
     path = tmp_path / "draft.yaml"
     _draft(path, _task())
     text = path.read_text().replace(
@@ -132,12 +132,12 @@ def test_check_draft_refuses_other_installed_versions(tmp_path: Path) -> None:
     )
     path.write_text(text)
 
-    with pytest.raises(dromeus.DraftError, match="PyTorch 0.0.1"):
-        dromeus.check_draft(path, _task())
+    with pytest.raises(dromeus.PlanError, match="PyTorch 0.0.1"):
+        dromeus.check_plan(path, _task())
 
 
 def test_invalid_settings_raise_public_errors(tmp_path: Path) -> None:
-    with pytest.raises(dromeus.DraftError):
+    with pytest.raises(dromeus.PlanError):
         _draft(tmp_path / "draft.yaml", _task(), num_nodes=3)
     with pytest.raises(dromeus.TaskError):
         dromeus.Optimizer.sgd(-1.0).specification(("weight",))

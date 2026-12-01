@@ -20,7 +20,7 @@ from dromeus.application import (
     draft_for_task,
     prepare_task,
 )
-from dromeus.errors import DraftError
+from dromeus.errors import PlanError
 from dromeus.manifests.models import DraftRunSpec
 from dromeus.membership.formation import FormationResult, create_invitation
 from dromeus.persistence.privacy_ledger import PrivacyLedger
@@ -108,13 +108,13 @@ def test_factory_private_noloco_runs_four_nodes(
             environment=draft.environment,
             dataset=draft.dataset,
             artifact_root=tmp_path / f"formation-{rank}",
-            failure=FailureConfig.for_run_root(tmp_path / f"node-{rank}"),
+            failure=FailureConfig.for_output_dir(tmp_path / f"node-{rank}"),
             private_trainer=prepared[rank].private_trainer,
         )
         for rank in range(4)
     ]
     invitation = create_invitation(
-        draft=draft, initiator_public_key="peer-0", bootstrap_uri="axl://factory"
+        draft=draft, initiator_public_key="peer-0"
     )
 
     async def run() -> None:
@@ -123,12 +123,11 @@ def test_factory_private_noloco_runs_four_nodes(
                 return prepared[rank].build_config(
                     result=result,
                     local_public_key=f"peer-{rank}",
-                    run_root=tmp_path / f"node-{rank}",
+                    output_dir=tmp_path / f"node-{rank}",
                 )
 
             outcome = await nodes[rank].run_to_completion(
                 formation=InitiatorFormation(
-                    bootstrap_uri="axl://factory",
                     checkpoint_path=initial.path,
                     tensor_schema=initial.tensor_schema,
                 )
@@ -153,7 +152,7 @@ def test_factory_identity_mismatch_fails_before_reservation(tmp_path: Path) -> N
     draft = draft_for(task_for(registration))
     ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="public")
     altered = replace(registration, implementation_hash="f" * 64)
-    with pytest.raises(DraftError, match="optimizer"):
+    with pytest.raises(PlanError, match="optimizer"):
         prepare_task(
             draft=draft,
             task=task_for(altered),

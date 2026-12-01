@@ -126,9 +126,9 @@ def test_four_private_python_processes_over_axl(
         transport=FIXTURE_TRANSPORT,
         seed=8,
     )
-    draft_path = tmp_path / "draft.json"
+    plan_path = tmp_path / "draft.json"
     # Exercise the actual CLI default in each independent Python process.
-    draft_path.write_text(
+    plan_path.write_text(
         draft.model_dump_json(exclude={"algorithm_id"}, exclude_none=True)
     )
     # Each node imports the factory above from this file by module path.
@@ -150,11 +150,10 @@ def test_four_private_python_processes_over_axl(
                 for rank, node in enumerate(nodes):
                     config = NodeConfig(
                         role=NodeRole.INITIATOR if rank == 0 else NodeRole.PARTICIPANT,
-                        draft_path=draft_path,
+                        plan_path=plan_path,
                         axl_bridge_url=node.bridge_url,
-                        run_root=tmp_path / f"node-{rank}",
+                        output_dir=tmp_path / f"node-{rank}",
                         invitation_path=tmp_path / "invitation.json",
-                        bootstrap_uri="axl://custom-process-smoke",
                     )
                     config_path = tmp_path / f"node-{rank}.json"
                     config_path.write_text(config.model_dump_json())
@@ -203,8 +202,8 @@ def test_four_private_python_processes_over_axl(
     hashes = set[str]()
     node_summaries: list[dict[str, object]] = []
     for rank in range(4):
-        run_root = tmp_path / f"node-{rank}"
-        archive = RunArchive.open(run_root / "run-store")
+        output_dir = tmp_path / f"node-{rank}"
+        archive = RunArchive.open(output_dir / "run-store")
         assert archive.manifest.algorithm_id == "noloco"
         hashes.add(archive.manifest_hash)
         assert archive.state.terminal is not None
@@ -216,19 +215,19 @@ def test_four_private_python_processes_over_axl(
         assert any("application." in key for key in state)
         assert int(state["noloco.trainer.meta.steps"][0]) == 9
         checkpoint_files = list(
-            (run_root / "run-store/checkpoints").glob("*.safetensors")
+            (output_dir / "run-store/checkpoints").glob("*.safetensors")
         )
         assert checkpoint_files and all(
             p.stat().st_mode & 0o777 == 0o600 for p in checkpoint_files
         )
-        assert (run_root / "run-store").stat().st_mode & 0o777 == 0o700
+        assert (output_dir / "run-store").stat().st_mode & 0o777 == 0o700
         assert state["noloco.trainer.meta.loss"].size == 0
         reservations = PrivacyLedger(
-            run_root / "privacy-ledger.json", lineage=f"w1-public-synthetic-{rank}"
+            output_dir / "privacy-ledger.json", lineage=f"w1-public-synthetic-{rank}"
         ).reservations()
         assert len(reservations) == 1 and reservations[0].logical_steps == 9
         log = EvidenceLog.open(
-            run_root / "logs/dromeus.jsonl",
+            output_dir / "logs/dromeus.jsonl",
             run_id=draft.run_id,
             manifest_hash=archive.manifest_hash,
         )

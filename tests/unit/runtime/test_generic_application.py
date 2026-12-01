@@ -19,7 +19,7 @@ from dromeus.application import (
     draft_for_task,
     prepare_task,
 )
-from dromeus.errors import DraftError
+from dromeus.errors import PlanError
 from dromeus.manifests.canonical import load_safetensors
 from dromeus.manifests.models import DraftRunSpec
 from dromeus.persistence.privacy_ledger import PrivacyLedger
@@ -207,7 +207,7 @@ def test_same_application_factory_selects_ordinary_or_private_from_policy(
     assert set(left) == set(right)
     for name in left:
         np.testing.assert_array_equal(left[name], right[name])
-    with pytest.raises(ValueError, match="draft"):
+    with pytest.raises(ValueError, match="plan"):
         ordinary.validate_draft(private_draft)
 
 
@@ -240,7 +240,7 @@ def test_changed_task_semantics_fail_before_any_record_read_or_reservation(
     draft = draft_for(task)
     ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="local-text")
     altered = replace(task, **changes)
-    with pytest.raises(DraftError, match=message):
+    with pytest.raises(PlanError, match=message):
         prepare_task(
             draft=draft,
             task=altered,
@@ -378,7 +378,7 @@ def test_undeclared_evaluation_callback_is_rejected_before_reservation(
 
     altered = replace(task, compute_metrics=undeclared_evaluation)
     ledger = PrivacyLedger.create(tmp_path / "ledger.json", lineage="local-text")
-    with pytest.raises(DraftError, match="evaluation"):
+    with pytest.raises(PlanError, match="evaluation"):
         prepare_task(
             draft=draft,
             task=altered,

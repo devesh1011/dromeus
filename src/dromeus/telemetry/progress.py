@@ -1,6 +1,6 @@
 """Progress items read from one node's live JSONL event log.
 
-`read_progress` follows the log a node writes under its run root and turns the
+`read_progress` follows the log a node writes under its output_dir and turns the
 few events a live terminal view needs (start, readiness, committed rounds,
 consensus distance, completion or failure) into typed items. Every other event
 is ignored. The CLI only formats these items; the parsing rules live here.
@@ -200,7 +200,7 @@ def _parse_line(line: bytes) -> Progress | None:
 
 def _missing_log(path: Path) -> ConfigError:
     return ConfigError(
-        f"node event log not found: {path}; check that the run root is right "
+        f"node event log not found: {path}; check that output_dir is right "
         "and that the node has started"
     )
 

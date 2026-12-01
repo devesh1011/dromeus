@@ -108,18 +108,17 @@ def test_run_waits_collective_final_receipts_before_terminal_and_transport_clean
                 environment=manifest.environment,
                 dataset=manifest.dataset,
                 artifact_root=tmp_path / f"artifacts-{i}",
-                failure=FailureConfig.for_run_root(tmp_path / f"failure-{i}"),
+                failure=FailureConfig.for_output_dir(tmp_path / f"failure-{i}"),
             )
             for i, t in enumerate(transports)
         ]
         checkpoint = tmp_path / "checkpoint.safetensors"
         write_checkpoint(checkpoint)
         invitation = create_invitation(
-            draft=draft, initiator_public_key=keys[0], bootstrap_uri="axl://bootstrap"
+            draft=draft, initiator_public_key=keys[0]
         )
         formations = [
             InitiatorFormation(
-                bootstrap_uri="axl://bootstrap",
                 checkpoint_path=checkpoint,
                 tensor_schema=manifest.tensor_schema,
             ),

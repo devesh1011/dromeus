@@ -71,22 +71,21 @@ class NodeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     role: NodeRole
-    draft_path: Path
+    plan_path: Path
     axl_bridge_url: Annotated[str, Field(min_length=1)]
-    run_root: Path
+    output_dir: Path
     invitation_path: Path
-    bootstrap_uri: Annotated[str, Field(min_length=1)]
     invitation_timeout_seconds: Annotated[float, Field(gt=0)] = 300.0
-    enrollment_window_seconds: Annotated[float, Field(gt=0)] | None = None
+    join_window_seconds: Annotated[float, Field(gt=0)] | None = None
     manifest_expectation: SealedManifestExpectation | None = None
 
     @model_validator(mode="after")
-    def enrollment_window_is_initiator_only(self) -> Self:
+    def join_window_is_initiator_only(self) -> Self:
         if (
-            self.enrollment_window_seconds is not None
+            self.join_window_seconds is not None
             and self.role is not NodeRole.INITIATOR
         ):
-            raise ValueError("enrollment_window_seconds applies to the initiator only")
+            raise ValueError("join_window_seconds applies to the initiator only")
         return self
 
     @field_validator("axl_bridge_url")
@@ -129,7 +128,7 @@ class RunResult:
 class Node:
     """One participant in a run, set up from its node config file.
 
-    The config names this machine's AXL bridge, role, draft and run directory.
+    The config names this machine's AXL bridge, role, plan and output directory.
     Create it with `Node.from_file`, then `await node.run(task, data=...)`.
     """
 
@@ -143,7 +142,7 @@ class Node:
     async def run(self, task: TrainingTask, *, data: LocalData) -> RunResult:
         """Join the group, train every round, and return when the run completes.
 
-        Before contacting AXL, checks the draft against this task and against
+        Before contacting AXL, checks the plan against this task and against
         the installed Dromeus and PyTorch versions.
         """
         result = await run_node(
@@ -169,10 +168,10 @@ async def run_node(
 ) -> NodeRunResult:
     """Run a developer-supplied workload; this module never selects models or data.
 
-    The node holds its run root's lock for the whole run, so `dromeus watch`
+    The node holds its output_dir lock for the whole run, so `dromeus watch`
     can tell when it stops, even without a logged result.
     """
-    with hold_node_lock(config.run_root):
+    with hold_node_lock(config.output_dir):
         return await _run_node(
             config,
             prepare_training=prepare_training,
@@ -200,13 +199,13 @@ async def _run_node(
     local_tensor_schema = prepared_training.tensor_schema
     transport = AXLTransport(AXLBridgeConfig(base_url=config.axl_bridge_url))
     local_key = await transport.local_public_key()
-    failure = FailureConfig.for_run_root(config.run_root)
+    failure = FailureConfig.for_output_dir(config.output_dir)
     runtime = NodeRuntime(
         transport=transport,
         draft=draft,
         environment=draft.environment,
         dataset=draft.dataset,
-        artifact_root=config.run_root / "formation-artifacts",
+        artifact_root=config.output_dir / "formation-artifacts",
         event_sink=event_sink,
         failure=failure,
         local_tensor_schema=local_tensor_schema,
@@ -217,23 +216,21 @@ async def _run_node(
     if config.role is NodeRole.INITIATOR:
         checkpoint = await asyncio.to_thread(
             prepared_training.create_initial_checkpoint,
-            config.run_root / "initial.safetensors",
+            config.output_dir / "initial.safetensors",
         )
         expires_at = (
             None
-            if config.enrollment_window_seconds is None
+            if config.join_window_seconds is None
             else datetime.now(UTC)
-            + timedelta(seconds=config.enrollment_window_seconds)
+            + timedelta(seconds=config.join_window_seconds)
         )
         invitation = create_invitation(
             draft=draft,
             initiator_public_key=local_key,
-            bootstrap_uri=config.bootstrap_uri,
             enrollment_expires_at=expires_at,
         )
         await asyncio.to_thread(_write_invitation, config.invitation_path, invitation)
         formation = InitiatorFormation(
-            bootstrap_uri=config.bootstrap_uri,
             checkpoint_path=checkpoint.path,
             tensor_schema=checkpoint.tensor_schema,
             enrollment_expires_at=expires_at,
@@ -243,8 +240,6 @@ async def _run_node(
             config.invitation_path,
             timeout_seconds=config.invitation_timeout_seconds,
         )
-        if invitation.bootstrap_uri != config.bootstrap_uri:
-            raise ConfigError("invitation bootstrap URI does not match node config")
         formation = ParticipantFormation(invitation=invitation)
 
     run_store_root = failure.run_store.root
@@ -259,7 +254,7 @@ async def _run_node(
         training = prepared_training.build_config(
             result=result,
             local_public_key=local_key,
-            run_root=config.run_root,
+            output_dir=config.output_dir,
             metrics_publisher=metrics,
         )
         if training_decorator is not None:
@@ -319,9 +314,9 @@ def _write_invitation(path: Path, invitation: Invitation) -> None:
 def _prepare_node_start(
     config: NodeConfig,
 ) -> tuple[DraftRunSpec, JsonlEventSink]:
-    draft = load_draft(config.draft_path)
-    config.run_root.mkdir(parents=True, exist_ok=True)
-    event_sink = JsonlEventSink(event_log_path(config.run_root))
+    draft = load_draft(config.plan_path)
+    config.output_dir.mkdir(parents=True, exist_ok=True)
+    event_sink = JsonlEventSink(event_log_path(config.output_dir))
     emit_event(
         "node_start",
         run_id=draft.run_id,

@@ -547,4 +547,4 @@ class TrainingTask:
         }
         for name, (actual, declared) in expected.items():
             if actual != declared:
-                raise TaskError(f"task {name} differs from the shared draft")
+                raise TaskError(f"task {name} differs from the shared plan")

@@ -19,16 +19,16 @@ cd dromeus
 
 Run the remaining steps from the `dromeus` directory, in one terminal.
 
-## 2. Write the data and the shared draft
+## 2. Write the data and the shared plan
 
 ```bash
 source .venv/bin/activate
 python examples/quickstart/make_data.py runs/quickstart
-dromeus draft runs/quickstart/draft.yaml --task examples.custom_training:task \
+dromeus plan runs/quickstart/plan.yaml --task examples.custom_training:task \
   --run-id quickstart --num-nodes 4 --num-rounds 20 --steps-per-round 10
 ```
 
-Each node gets its own records (`data-0.npz` ... `data-3.npz`). The draft is the
+Each node gets its own records (`data-0.npz` ... `data-3.npz`). The plan is the
 group's agreement: model, task, loss, optimizer, rounds, and the Dromeus,
 PyTorch and AXL versions. In a real group one person writes it and sends the file
 to the others.
@@ -59,7 +59,7 @@ for i in 0 1 2 3; do
     --task examples.custom_training:setup > runs/quickstart/node-$i.log 2>&1 &
   nodes+=($!)
 done
-dromeus watch --run-root runs/quickstart/node-0
+dromeus watch --output-dir runs/quickstart/node-0
 wait "${nodes[@]}"
 tail -n 1 runs/quickstart/node-*.log
 ```
@@ -77,11 +77,11 @@ pkill -f 'examples/quickstart/axl-'
 ```
 
 To run again, start over from step 2 after `rm -rf runs/quickstart`: a run's
-state stays in its `run_root`.
+state stays in its `output_dir`.
 
 ## Next
 
 - [AXL setup](axl.md): run AXL across machines, with a stable identity, a public
   bootstrap peer and nodes behind NAT.
 - [Training with Dromeus](application-training.md): write your own task.
-- [Configuration](configuration.md): the node configuration and the draft.
+- [Configuration](configuration.md): the node configuration and the plan.

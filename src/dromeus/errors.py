@@ -19,8 +19,8 @@ class TaskError(DromeusError, ValueError):
     """A training task, its model, batches, loss or optimizer is not admissible."""
 
 
-class DraftError(DromeusError, ValueError):
-    """A draft is malformed or does not match the local task or environment."""
+class PlanError(DromeusError, ValueError):
+    """A plan is malformed or does not match the local task or environment."""
 
 
 class PrivacyError(DromeusError, ValueError):
@@ -47,7 +47,7 @@ def one_line(message: str) -> str:
 
 __all__ = [
     "ConfigError",
-    "DraftError",
+    "PlanError",
     "DromeusError",
     "FormationError",
     "PrivacyError",

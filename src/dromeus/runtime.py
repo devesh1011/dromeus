@@ -155,10 +155,10 @@ class FailureConfig:
     artifact_root: Path
 
     @classmethod
-    def for_run_root(cls, run_root: Path) -> FailureConfig:
+    def for_output_dir(cls, output_dir: Path) -> FailureConfig:
         return cls(
-            run_store=RunStore(run_root / "run-store"),
-            artifact_root=run_root / "rounds",
+            run_store=RunStore(output_dir / "run-store"),
+            artifact_root=output_dir / "rounds",
         )
 
 
@@ -166,7 +166,6 @@ class FailureConfig:
 class InitiatorFormation:
     """Immutable inputs for initiator formation."""
 
-    bootstrap_uri: str
     checkpoint_path: Path
     tensor_schema: TensorSchema
     enrollment_expires_at: datetime | None = None
@@ -210,7 +209,7 @@ class PreparedTraining(Protocol):
         *,
         result: FormationResult,
         local_public_key: str,
-        run_root: Path,
+        output_dir: Path,
         metrics_publisher: MetricsService | None = None,
     ) -> TrainingConfig: ...
 
@@ -413,7 +412,6 @@ class NodeRuntime:
         try:
             if isinstance(formation, InitiatorFormation):
                 result = await self.initiate(
-                    bootstrap_uri=formation.bootstrap_uri,
                     checkpoint_path=formation.checkpoint_path,
                     tensor_schema=formation.tensor_schema,
                     enrollment_expires_at=formation.enrollment_expires_at,
@@ -514,7 +512,6 @@ class NodeRuntime:
     async def initiate(
         self,
         *,
-        bootstrap_uri: str,
         checkpoint_path: Path,
         tensor_schema: TensorSchema,
         enrollment_expires_at: datetime | None = None,
@@ -523,7 +520,6 @@ class NodeRuntime:
         await self._start_formation()
         try:
             result = await self._formation.initiate(
-                bootstrap_uri=bootstrap_uri,
                 checkpoint_path=checkpoint_path,
                 tensor_schema=tensor_schema,
                 enrollment_expires_at=enrollment_expires_at,

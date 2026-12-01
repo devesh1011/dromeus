@@ -76,7 +76,6 @@ def test_sealing_assigns_deterministic_indices_for_eight_members() -> None:
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
     )
     manifest = seal_manifest(
         draft=draft,
@@ -130,12 +129,10 @@ async def _test_in_memory_transport_and_formation(tmp_path: Path) -> None:
     invitation = create_invitation(
         draft=draft,
         initiator_public_key=await transports[0].local_public_key(),
-        bootstrap_uri="axl://bootstrap",
     )
     tasks: list[asyncio.Task[FormationResult]] = [
         asyncio.create_task(
             nodes[0].initiate(
-                bootstrap_uri="axl://bootstrap",
                 checkpoint_path=checkpoint,
                 tensor_schema=manifest.tensor_schema,
             )
@@ -203,12 +200,10 @@ async def _test_in_memory_transport_and_eight_member_formation(
     invitation = create_invitation(
         draft=draft,
         initiator_public_key=await transports[0].local_public_key(),
-        bootstrap_uri="axl://bootstrap",
     )
     tasks: list[asyncio.Task[FormationResult]] = [
         asyncio.create_task(
             nodes[0].initiate(
-                bootstrap_uri="axl://bootstrap",
                 checkpoint_path=checkpoint,
                 tensor_schema=base.tensor_schema,
             )
@@ -266,7 +261,7 @@ def test_altered_sealed_policy_never_reaches_ready(
         local_tensor_schema=schema,
     )
     invitation = create_invitation(
-        draft=draft, initiator_public_key="peer-0", bootstrap_uri="axl://integrity-test"
+        draft=draft, initiator_public_key="peer-0"
     )
 
     async def run() -> None:
@@ -350,7 +345,6 @@ def test_initiator_refuses_to_wait_past_the_enrollment_window(tmp_path: Path) ->
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
         enrollment_expires_at=expires_at,
     )
 
@@ -359,11 +353,10 @@ def test_initiator_refuses_to_wait_past_the_enrollment_window(tmp_path: Path) ->
         try:
             with pytest.raises(
                 FormationError,
-                match=f"enrollment closed .* with 2 of {draft.participant_count}",
+                match=f"joining closed .* with 2 of {draft.participant_count}",
             ):
                 await asyncio.wait_for(
                     nodes[0].initiate(
-                        bootstrap_uri="axl://bootstrap",
                         checkpoint_path=checkpoint,
                         tensor_schema=manifest.tensor_schema,
                         enrollment_expires_at=expires_at,
@@ -388,13 +381,11 @@ def test_full_group_forms_inside_the_enrollment_window(tmp_path: Path) -> None:
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
         enrollment_expires_at=expires_at,
     )
 
     async def scenario() -> list[FormationResult]:
         initiator = nodes[0].initiate(
-            bootstrap_uri="axl://bootstrap",
             checkpoint_path=checkpoint,
             tensor_schema=manifest.tensor_schema,
             enrollment_expires_at=expires_at,
@@ -489,12 +480,10 @@ async def _form_with_losses(tmp_path: Path, lose: set[MessageType]) -> None:
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
     )
     tasks = [
         asyncio.create_task(
             nodes[0].initiate(
-                bootstrap_uri="axl://bootstrap",
                 checkpoint_path=checkpoint,
                 tensor_schema=manifest.tensor_schema,
             )

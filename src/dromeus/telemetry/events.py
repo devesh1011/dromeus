@@ -17,9 +17,9 @@ class EventSink(Protocol):
     def append(self, record: Mapping[str, object]) -> None: ...
 
 
-def event_log_path(run_root: Path) -> Path:
-    """Where a node writes its JSONL events and evidence under its run root."""
-    return run_root / "logs" / "dromeus.jsonl"
+def event_log_path(output_dir: Path) -> Path:
+    """Where a node writes its JSONL events and evidence under its output_dir."""
+    return output_dir / "logs" / "dromeus.jsonl"
 
 
 @dataclass(slots=True)

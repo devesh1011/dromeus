@@ -166,12 +166,10 @@ async def _test_four_local_axl_nodes_form_and_transfer_45mib_multichunk() -> Non
             invitation = create_invitation(
                 draft=draft,
                 initiator_public_key=initiator_key,
-                bootstrap_uri="tls://127.0.0.1:9300",
             )
             tasks = [
                 asyncio.create_task(
                     nodes[0].initiate(
-                        bootstrap_uri="tls://127.0.0.1:9300",
                         checkpoint_path=checkpoint,
                         tensor_schema=tensor_schema,
                     )

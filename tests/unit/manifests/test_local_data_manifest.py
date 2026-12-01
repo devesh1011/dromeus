@@ -66,7 +66,6 @@ def test_task_and_explicit_membership_round_trip(participant_count: int) -> None
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
     )
 
     assert parse_draft_yaml(canonical_json(draft)) == draft
@@ -282,7 +281,6 @@ async def _form_local_group(
     invitation = create_invitation(
         draft=draft,
         initiator_public_key="peer-0",
-        bootstrap_uri="axl://bootstrap",
     )
     tasks: list[asyncio.Task[FormationResult]] = []
     try:
@@ -291,7 +289,6 @@ async def _form_local_group(
         tasks.append(
             asyncio.create_task(
                 nodes[0].initiate(
-                    bootstrap_uri="axl://bootstrap",
                     checkpoint_path=checkpoint,
                     tensor_schema=manifest.tensor_schema,
                 )

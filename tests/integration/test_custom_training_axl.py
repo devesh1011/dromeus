@@ -31,9 +31,9 @@ def test_independent_custom_python_processes_over_axl(
     if inherited_python_path := os.environ.get("PYTHONPATH"):
         python_path += os.pathsep + inherited_python_path
     draft = application_draft(compressed=True, participants=node_count)
-    draft_path = tmp_path / "draft.json"
+    plan_path = tmp_path / "draft.json"
     # Exercise the actual CLI default in each independent Python process.
-    draft_path.write_text(
+    plan_path.write_text(
         draft.model_dump_json(exclude={"algorithm_id"}, exclude_none=True)
     )
 
@@ -46,11 +46,10 @@ def test_independent_custom_python_processes_over_axl(
                 for rank, node in enumerate(nodes):
                     config = NodeConfig(
                         role=NodeRole.INITIATOR if rank == 0 else NodeRole.PARTICIPANT,
-                        draft_path=draft_path,
+                        plan_path=plan_path,
                         axl_bridge_url=node.bridge_url,
-                        run_root=tmp_path / f"node-{rank}",
+                        output_dir=tmp_path / f"node-{rank}",
                         invitation_path=tmp_path / "invitation.json",
-                        bootstrap_uri="axl://custom-process-smoke",
                     )
                     config_path = tmp_path / f"node-{rank}.json"
                     config_path.write_text(config.model_dump_json())
@@ -99,8 +98,8 @@ def test_independent_custom_python_processes_over_axl(
     hashes = set[str]()
     sat_out: list[int] = []
     for rank in range(node_count):
-        run_root = tmp_path / f"node-{rank}"
-        archive = RunArchive.open(run_root / "run-store")
+        output_dir = tmp_path / f"node-{rank}"
+        archive = RunArchive.open(output_dir / "run-store")
         assert archive.manifest.algorithm_id == "noloco"
         hashes.add(archive.manifest_hash)
         assert archive.state.terminal is not None
@@ -111,7 +110,7 @@ def test_independent_custom_python_processes_over_axl(
         assert int(state["noloco.completed_outer_steps"][0]) == 3
         assert any("application." in key for key in state)
         log = EvidenceLog.open(
-            run_root / "logs/dromeus.jsonl",
+            output_dir / "logs/dromeus.jsonl",
             run_id=draft.run_id,
             manifest_hash=archive.manifest_hash,
         )

@@ -1,4 +1,4 @@
-"""Turn a training task into a shared draft and a node's prepared training."""
+"""Turn a training task into a shared plan and a node's prepared training."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import yaml
 from pydantic import ValidationError
 from torch.utils.data import Dataset
 
-from dromeus.errors import ConfigError, DraftError, PrivacyError, TaskError
+from dromeus.errors import ConfigError, PlanError, PrivacyError, TaskError
 from dromeus.manifests.canonical import (
     canonical_hash,
     parse_draft_yaml,
@@ -190,7 +190,7 @@ def bundled_axl_version() -> str | None:
 def _axl_version(requested: str | None) -> str:
     version = requested or bundled_axl_version()
     if version is None:
-        raise DraftError(
+        raise PlanError(
             "no AXL is bundled for this platform; pass axl_version naming the AXL "
             "build every node runs"
         )
@@ -251,7 +251,7 @@ def draft_for_task(
     divergence: DivergencePolicy | None = None,
     seed: int = 0,
 ) -> DraftRunSpec:
-    """Build the shared draft for a task; every hash is computed here."""
+    """Build the shared plan for a task; every hash is computed here."""
     noloco = noloco or NoLoCo()
     dromeus_version, pytorch_version = installed_versions()
     model_hash = definition_hash(task.model_definition)
@@ -290,10 +290,10 @@ def draft_for_task(
             divergence_detection=divergence,
         )
     except ValidationError as error:
-        raise DraftError(f"invalid draft settings: {error}") from error
+        raise PlanError(f"invalid plan settings: {error}") from error
 
 
-def make_draft(
+def make_plan(
     task: TrainingTask,
     path: Path | str,
     *,
@@ -308,7 +308,7 @@ def make_draft(
     divergence: DivergencePolicy | None = None,
     seed: int = 0,
 ) -> str:
-    """Write the group's shared draft for `task` to `path`; return its hash.
+    """Write the group's shared plan for `task` to `path`; return its hash.
 
     Run once, by one person, then give the file to every node. Every hash and
     the Dromeus and PyTorch versions are filled in from this machine, and the
@@ -335,45 +335,43 @@ def make_draft(
 
 
 def load_draft(path: Path | str) -> DraftRunSpec:
-    """Read and validate a draft file."""
+    """Read and validate a plan file."""
     try:
         return parse_draft_yaml(Path(path))
     except OSError as error:
-        raise ConfigError(f"cannot read draft {path}: {error}") from error
+        raise ConfigError(f"cannot read plan {path}: {error}") from error
 
 
 def check_environment(draft: DraftRunSpec) -> None:
-    """Refuse a draft made for a different Dromeus or PyTorch version."""
+    """Refuse a plan made for a different Dromeus or PyTorch version."""
     dromeus_version, pytorch_version = installed_versions()
     for name, declared, installed in (
         ("Dromeus", draft.environment.dromeus_version, dromeus_version),
         ("PyTorch", draft.environment.pytorch_version, pytorch_version),
     ):
         if declared != installed:
-            raise DraftError(
-                f"draft requires {name} {declared}; this machine has {installed}"
+            raise PlanError(
+                f"plan requires {name} {declared}; this machine has {installed}"
             )
 
 
 def require_task_matches(draft: DraftRunSpec, task: TrainingTask) -> None:
-    """Refuse a draft that was not made from this task."""
+    """Refuse a plan that was not made from this task."""
     if definition_hash(task.model_definition) != draft.model_definition_hash:
-        raise DraftError("draft model definition differs from this task")
+        raise PlanError("plan model definition differs from this task")
     local = describe_task(task, sampling=draft.training.sampling)
     if local != draft.training:
         shared = draft.training.model_dump()
         differing = sorted(
             name for name, value in local.model_dump().items() if shared[name] != value
         )
-        raise DraftError(
-            "draft training differs from this task: " + ", ".join(differing)
-        )
+        raise PlanError("plan training differs from this task: " + ", ".join(differing))
 
 
-def check_draft(path: Path | str, task: TrainingTask) -> None:
-    """Check a draft file against this task and this machine before running.
+def check_plan(path: Path | str, task: TrainingTask) -> None:
+    """Check a plan file against this task and this machine before running.
 
-    Raises `DraftError` naming what differs. Every node should run this check;
+    Raises `PlanError` naming what differs. Every node should run this check;
     `Node.run` performs it too.
     """
     draft = load_draft(path)
@@ -446,10 +444,10 @@ class PreparedApplication:
                 or self._trainer.policy != draft.privacy
                 or self._trainer.specification != draft.training
             ):
-                raise PrivacyError("private preparation does not match draft")
+                raise PrivacyError("private preparation does not match plan")
             self._trainer.weights()
         if canonical_hash(draft) != self._draft_hash:
-            raise DraftError("prepared application draft does not match")
+            raise PlanError("prepared application plan does not match")
 
     def create_initial_checkpoint(self, path: Path) -> InitialCheckpoint:
         return self._trainer.create_initial_checkpoint(
@@ -471,19 +469,19 @@ class PreparedApplication:
         *,
         result: FormationResult,
         local_public_key: str,
-        run_root: Path,
+        output_dir: Path,
         metrics_publisher: MetricsService | None = None,
     ) -> TrainingConfig:
         validate_sealed_draft(result.manifest, expected_draft_hash=self._draft_hash)
         if canonical_hash(result.manifest) != result.manifest_hash:
-            raise DraftError("formed manifest hash does not match its contents")
+            raise PlanError("formed manifest hash does not match its contents")
         if result.manifest.tensor_schema != self.tensor_schema:
-            raise DraftError("formed tensor schema does not match application")
+            raise PlanError("formed tensor schema does not match application")
         if local_public_key not in {
             member.public_key for member in result.manifest.participants
         }:
-            raise DraftError("local key is not a formed participant")
-        durable = FailureConfig.for_run_root(run_root)
+            raise PlanError("local key is not a formed participant")
+        durable = FailureConfig.for_output_dir(output_dir)
         return TrainingConfig(
             algorithm=build_algorithm(manifest=result.manifest, trainer=self._trainer),
             load_checkpoint=self._trainer.load_checkpoint,
@@ -510,7 +508,7 @@ def prepare_trainer(
     elif isinstance(trainer, PrivateTrainer):
         raise PrivacyError("private adapter requires a private manifest")
     if definition_hash(model_definition) != draft.model_definition_hash:
-        raise DraftError("model definition does not match shared draft")
+        raise PlanError("model definition does not match shared plan")
     if evaluation_interval <= 0:
         raise ConfigError("evaluation interval must be positive")
     if trainer.completed_steps:
