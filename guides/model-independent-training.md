@@ -81,5 +81,5 @@ of it. Keep such values identical on every node, or put them in the code.
 The task fingerprint shows that peers run identical files; it does not
 attest code remotely or sandbox a malicious local process. Install and inspect the
 task code and its dependencies on every node. Dromeus never imports code named by
-a peer's draft. Public initialization, public evaluation and no extra releases of
+a peer's plan. Public initialization, public evaluation and no extra releases of
 private data remain part of the privacy contract.

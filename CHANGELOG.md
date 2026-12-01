@@ -9,6 +9,25 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## Unreleased
+
+### Changed (breaking)
+
+The words for deploying a group now match the library's. Old names are not
+kept. Manifests and the wire protocol are unchanged.
+
+- The shared draft is now the shared plan: `dromeus draft` → `dromeus plan`;
+  `dromeus check --draft` → `--plan`; `make_draft` → `make_plan`;
+  `check_draft` → `check_plan`; `DraftError` → `PlanError`. `doctor` reports
+  the check as `plan`.
+- Node configuration: `draft_path` → `plan_path`; `run_root` → `output_dir`;
+  `enrollment_window_seconds` → `join_window_seconds`. `dromeus watch
+  --run-root` → `--output-dir`.
+- `bootstrap_uri` is removed from the node configuration and the invitation
+  file. The invitation's run ID and plan hash already identify the run.
+  Remove the line from existing `node.yaml` files; invitations written by
+  0.4.0rc2 are refused.
+
 ## 0.4.0rc2 (2026-12-01)
 
 ### Changed (breaking)

@@ -9,7 +9,7 @@ You write three things:
 
 1. A **task**: the model, how records form a batch, the per-record loss and the
    optimizer. Every node builds the identical task.
-2. A **draft**: the group's shared settings (members, rounds, NoLoCo settings).
+2. A **plan**: the group's shared settings (members, rounds, NoLoCo settings).
    One person writes it from the task, and every node uses the same file.
 3. Each node's **local data**: its own records, which never leave the machine.
 
@@ -61,14 +61,14 @@ def task() -> dromeus.TrainingTask:
 - Optional `compute_metrics(model) -> {name: value}` reports metrics each round.
   It must use public data, never a node's own data.
 
-## Write the shared draft
+## Write the shared plan
 
-One person writes the draft once and gives the file to every node:
+One person writes the plan once and gives the file to every node:
 
 ```python
-dromeus.make_draft(
+dromeus.make_plan(
     task(),
-    "draft.yaml",
+    "plan.yaml",
     run_id="regression-2026-11",
     num_nodes=4,
     num_rounds=20,
@@ -76,7 +76,7 @@ dromeus.make_draft(
 )
 ```
 
-`make_draft` fills in every hash, plus the Dromeus and PyTorch versions installed
+`make_plan` fills in every hash, plus the Dromeus and PyTorch versions installed
 on this machine and the AXL build bundled with Dromeus. Every node must install
 those same versions. Where no AXL is bundled, pass `axl_version` naming the AXL
 build every node runs. Optional settings:
@@ -85,20 +85,20 @@ outer step and update compression, `privacy=dromeus.Privacy(...)` for private
 training, `transport=dromeus.TransportLimits(...)` for WAN tuning and
 `divergence=dromeus.DivergencePolicy(...)` for [divergence warnings](divergence-monitoring.md).
 
-The same draft, without the optional settings, from the command line:
+The same plan, without the optional settings, from the command line:
 
 ```bash
-dromeus draft draft.yaml --task my_training:task --run-id regression-2026-11 \
+dromeus plan plan.yaml --task my_training:task --run-id regression-2026-11 \
   --num-nodes 4 --num-rounds 20 --steps-per-round 10
 ```
 
-Each node can check the draft before starting:
+Each node can check the plan before starting:
 
 ```python
-dromeus.check_draft("draft.yaml", task())  # raises DraftError naming what differs
+dromeus.check_plan("plan.yaml", task())  # raises PlanError naming what differs
 ```
 
-or `dromeus check --draft draft.yaml --task my_training:task`.
+or `dromeus check --plan plan.yaml --task my_training:task`.
 
 ## Run each node
 
@@ -125,7 +125,7 @@ dromeus run --config node.yaml --task my_training:setup
 
 See the [command-line guide](command-line.md) for `doctor`, `watch` and exit codes.
 
-Before contacting AXL, the node checks the draft against its task and its
+Before contacting AXL, the node checks the plan against its task and its
 installed Dromeus and PyTorch versions. One node is the `initiator`: it writes an
 invitation file, which you deliver to every participant at its configured
 `invitation_path`. The group forms, trains every round and stops. `run` returns
@@ -138,7 +138,7 @@ computes NoLoCo's outer gradient from the fast and slow weights, exchanges the
 outer gradient and slow weights with this round's peer, and applies the outer
 momentum and correction. Each committed round is recorded as a `round_metrics`
 evidence record with the training loss and any public evaluation metrics.
-Checkpoints are written under the node's `run_root`.
+Checkpoints are written under the node's `output_dir`.
 
 ## Errors
 
@@ -148,7 +148,7 @@ Every failure Dromeus raises on purpose is a `dromeus.DromeusError`:
 | --- | --- |
 | `ConfigError` | The node configuration or a local setting is invalid |
 | `TaskError` | The task's model, batches, loss or optimizer is not admissible |
-| `DraftError` | The draft is malformed or doesn't match this task or machine |
+| `PlanError` | The plan is malformed or doesn't match this task or machine |
 | `PrivacyError` | A privacy policy, ledger or budget check failed |
 | `FormationError` | The group couldn't form: invitation, membership or readiness |
 | `RunError` | The run failed after formation: peers, transport or rounds |

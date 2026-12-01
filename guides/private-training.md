@@ -5,14 +5,14 @@ training. Dromeus owns Poisson sampling, per-record clipping, Gaussian noise and
 privacy accounting; the group's optimizer consumes the sanitized gradients.
 Install the extra first: `pip install "dromeus[privacy]"`.
 
-## Make a private draft
+## Make a private plan
 
-Pass `privacy` when writing the draft:
+Pass `privacy` when writing the plan:
 
 ```python
-dromeus.make_draft(
+dromeus.make_plan(
     task(),
-    "draft.yaml",
+    "plan.yaml",
     run_id="private-regression-2026-11",
     num_nodes=4,
     num_rounds=20,
@@ -75,7 +75,7 @@ task = dromeus.TrainingTask(
 )
 ```
 
-No training or spending happens while the draft is written; the model factory must
+No training or spending happens while the plan is written; the model factory must
 construct only public initial state. Group formation shares model weights, never
 optimizer moments, sampler state or private data.
 

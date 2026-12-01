@@ -1,6 +1,6 @@
 # Divergence monitoring
 
-Any run can opt into `divergence_detection` with a `DivergencePolicy` in its draft.
+Any run can opt into `divergence_detection` with a `DivergencePolicy` in its plan.
 Every threshold is explicit; the library does not install a universal default.
 The M3 [October 25 repair report](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/divergence-repair-2026-10-25/REPORT.md)
 validates the growth-ratio-3 policy for its declared small digit workload only.
@@ -26,7 +26,7 @@ before reusing the profile. It does not establish
 thresholds for text models, other recipes, secure private datasets, or all failure
 families. Low disagreement can still accompany poor accuracy or shared collapse.
 
-Add the policy when writing a **new** draft for that workload. From the repository
+Add the policy when writing a **new** plan for that workload. From the repository
 root:
 
 ```python
@@ -42,7 +42,7 @@ if hashlib.sha256(source.read_bytes()).hexdigest() != (
     raise ValueError("digit policy file differs from the validated policy")
 policy = dromeus.DivergencePolicy.model_validate_json(source.read_bytes())
 
-dromeus.make_draft(
+dromeus.make_plan(
     digit_task(),  # your task for the recorded digit recipe
     "digits-with-warnings.yaml",
     run_id="digits-with-warnings-2026-11",
@@ -53,11 +53,11 @@ dromeus.make_draft(
 )
 ```
 
-Give every participant the same draft, and set each node configuration's
-`draft_path` to `digits-with-warnings.yaml`. The policy belongs in the shared draft,
-not at the top level of `node.yaml`. Formation binds it into the sealed draft hash;
+Give every participant the same plan, and set each node configuration's
+`plan_path` to `digits-with-warnings.yaml`. The policy belongs in the shared plan,
+not at the top level of `node.yaml`. Formation binds it into the sealed plan hash;
 the runtime reads that sealed policy when constructing its divergence monitor.
-Choose a fresh run ID and local run roots before formation. Preserve archived
+Choose a fresh run ID and local output directories before formation. Preserve archived
 manifests, policies and checkpoints; changing a threshold changes shared run
 identity and is not an in-place policy update for an existing run.
 
@@ -98,7 +98,7 @@ denominator-degenerate flag (mean norm <= 1e-12). A near-zero mean triggers a se
 absolute spread in these windows. Without them, such windows are insufficient data
 for a divergence/recovery decision.
 
-Each node's evidence log (`run_root/logs/dromeus.jsonl`) records every
+Each node's evidence log (`output_dir/logs/dromeus.jsonl`) records every
 state, warning and scale transition once as a `divergence_status` record, with the
 policy hash, threshold-set identity, sequence number, contributing window and
 measurements. Gaps in sequence numbers indicate omitted records.

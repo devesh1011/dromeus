@@ -116,11 +116,11 @@ bootstrap peer. See the [command-line guide](command-line.md) for its exit codes
 
 ## Pinned AXL build
 
-A group runs one AXL build. The draft records it in `environment.axl_version`,
-and `make_draft` fills it in from the bundled build, currently AXL commit
-`628e28ace077f26dfe8d0259009b357216a9d8d4`. `dromeus doctor` warns when the draft
+A group runs one AXL build. The plan records it in `environment.axl_version`,
+and `make_plan` fills it in from the bundled build, currently AXL commit
+`628e28ace077f26dfe8d0259009b357216a9d8d4`. `dromeus doctor` warns when the plan
 names a different build from the one installed. It can't see which build the
-running AXL process is, so make sure every machine runs the build the draft names.
+running AXL process is, so make sure every machine runs the build the plan names.
 
 ## Other platforms
 
@@ -134,5 +134,5 @@ go build -o node ./cmd/node
 ./node -config axl.json
 ```
 
-Whoever writes the draft on such a machine must name the build, because there is
-no bundled one to fill it in: `dromeus draft ... --axl-version 628e28ace077f26dfe8d0259009b357216a9d8d4`.
+Whoever writes the plan on such a machine must name the build, because there is
+no bundled one to fill it in: `dromeus plan ... --axl-version 628e28ace077f26dfe8d0259009b357216a9d8d4`.

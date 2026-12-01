@@ -5,7 +5,7 @@ A complete, runnable task for four or more nodes.
 | File | Purpose |
 | --- | --- |
 | [`custom_training.py`](custom_training.py) | The task: a three-feature network, Huber loss and Adam. `setup()` returns each node's `(task, LocalData)`. |
-| [`custom-regression-draft.yaml`](custom-regression-draft.yaml) | The shared draft, written by `dromeus draft` (command below). |
+| [`custom-regression-plan.yaml`](custom-regression-plan.yaml) | The shared plan, written by `dromeus plan` (command below). |
 | [`node.yaml`](node.yaml) | One node's configuration. Copy and adapt it for every machine. |
 
 Each node supplies its own NPZ file with float32 `inputs` `[N, 3]` and `targets`
@@ -16,15 +16,15 @@ Before running:
 
 1. Start an AXL node on each machine (`dromeus-axl -config axl.json`) and connect
    the group's peers.
-2. On one machine, write a fresh draft and give the same file to every node:
+2. On one machine, write a fresh plan and give the same file to every node:
 
    ```bash
-   uv run dromeus draft examples/custom-regression-draft.yaml \
+   uv run dromeus plan examples/custom-regression-plan.yaml \
      --task examples.custom_training:task --run-id custom-regression \
      --participants 4 --rounds 20 --local-steps 10
    ```
 
-   The committed draft records the Dromeus, PyTorch and AXL versions it was
+   The committed plan records the Dromeus, PyTorch and AXL versions it was
    written with; each node must have those versions installed.
 3. Adapt `node.yaml` per machine: set one node's `role` to `initiator`, the rest to
    `participant`, and deliver the initiator's invitation file to each
@@ -40,4 +40,4 @@ DROMEUS_LOCAL_DATA=/absolute/path/to/this-nodes-data.npz \
 
 The [training guide](../guides/application-training.md) explains the interface
 this example uses, and the [configuration guide](../guides/configuration.md) explains
-the node configuration and draft.
+the node configuration and plan.

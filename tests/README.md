@@ -30,7 +30,7 @@ Put new cases with the module whose behaviour they exercise. Share substantial
 fakes through `support`; keep one-off helpers next to their tests. Use
 `support.paths` for repository and golden-fixture paths. The example application
 in `examples/custom_training.py` doubles as the custom-training fixture, and
-`unit/runtime/test_example_application.py` keeps the published example draft valid.
+`unit/runtime/test_example_application.py` keeps the published example plan valid.
 
 ## Private training
 
