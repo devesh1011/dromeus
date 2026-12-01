@@ -82,7 +82,8 @@ def test_open_allows_incomplete_archive_but_completion_check_rejects_it(
     [
         ("archive_version", 0, "unsupported archive version"),
         ("archive_version", 1, "unsupported archive version"),
-        ("archive_version", 3, "unsupported archive version"),
+        ("archive_version", 2, "unsupported archive version"),
+        ("archive_version", 4, "unsupported archive version"),
         ("unexpected", True, "fields are invalid"),
     ],
 )

@@ -22,7 +22,7 @@ from dromeus.errors import RunError
 from dromeus.manifests.canonical import canonical_hash, parse_sealed_json
 from dromeus.manifests.models import SealedManifest, Sha256
 
-ARCHIVE_VERSION = 2
+ARCHIVE_VERSION = 3
 _STATE_FIELDS = frozenset(
     {
         "archive_version",
@@ -36,6 +36,7 @@ _STATE_FIELDS = frozenset(
         "transfer_diagnostics",
         "consensus",
         "terminal",
+        "incarnation",
     }
 )
 _LOAD_SAFETENSORS = cast(
@@ -96,6 +97,7 @@ class ArchiveState:
     transfer_diagnostics: tuple[JsonRecord, ...]
     consensus: tuple[ConsensusState, ...]
     terminal: TerminalState | None
+    incarnation: int
 
     def checkpoint_records(self) -> tuple[CheckpointRecord, ...]:
         records: list[CheckpointRecord] = []
@@ -144,6 +146,7 @@ class ArchiveState:
                 if self.terminal is not None
                 else None
             ),
+            "incarnation": self.incarnation,
         }
 
 
@@ -296,6 +299,7 @@ def load_archive_state(path: Path) -> ArchiveState:
         ),
         consensus=_consensus_list(record.get("consensus")),
         terminal=_optional_terminal(record.get("terminal")),
+        incarnation=_integer(record.get("incarnation"), "incarnation", minimum=0),
     )
     _validate_state_consistency(state)
     return state

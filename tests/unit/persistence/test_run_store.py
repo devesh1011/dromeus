@@ -201,8 +201,8 @@ def test_crash_during_replacement_preserves_valid_checkpoint(
     assert len(list((root / "checkpoints").glob("*.safetensors"))) == 1
 
 
-def test_terminal_failure_discards_prepared_checkpoint(tmp_path: Path) -> None:
-    root = tmp_path / "run"
+def _store_with_prepared_round(root: Path) -> RunStore:
+    """A run with round 0 confirmed and round 1 prepared, as at a crash."""
     store = RunStore(root)
     store.initialize(SealedManifest.model_validate(manifest_data()))
     persist_commit(
@@ -218,10 +218,136 @@ def test_terminal_failure_discards_prepared_checkpoint(tmp_path: Path) -> None:
         state_checksum="b" * 64,
         schedule={"round_id": 1, "peer": "peer-1"},
     )
+    return store
+
+
+def test_terminal_failure_keeps_prepared_checkpoint_for_resume(tmp_path: Path) -> None:
+    # The peer may already have confirmed round 1; only a resume can decide.
+    root = tmp_path / "run"
+    store = _store_with_prepared_round(root)
 
     store.record_terminal("failed", {"round": 1})
 
     state = store.load_state()
     assert state.committed_round == 0
+    assert state.prepared_commit is not None
+    assert state.prepared_commit.round_id == 1
+    assert len(list((root / "checkpoints").glob("*.safetensors"))) == 2
+
+
+def test_new_run_starts_at_incarnation_zero(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "run")
+    assert not store.exists()
+
+    store.initialize(SealedManifest.model_validate(manifest_data()))
+
+    assert store.exists()
+    assert store.load_state().incarnation == 0
+
+
+def test_reopen_clears_failure_and_starts_a_new_incarnation(tmp_path: Path) -> None:
+    store = _store_with_prepared_round(tmp_path / "run")
+    store.record_terminal("failed", {"round": 1})
+
+    first = store.reopen()
+    second = store.reopen()
+
+    assert first.terminal is None
+    assert (first.incarnation, second.incarnation) == (1, 2)
+    assert second.committed_round == 0
+    assert second.prepared_commit is not None
+
+
+def test_reopen_refuses_a_completed_run(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "run")
+    store.initialize(SealedManifest.model_validate(manifest_data()))
+    store.record_terminal("complete", {"committed_rounds": 0})
+
+    with pytest.raises(RunStoreError, match="already complete"):
+        store.reopen()
+
+
+def test_settle_keeps_prepared_round_as_committed(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    store = _store_with_prepared_round(root)
+
+    state = store.settle_prepared(keep=True)
+
+    assert state.committed_round == 1
+    assert state.state_checksum == "b" * 64
     assert state.prepared_commit is None
     assert len(list((root / "checkpoints").glob("*.safetensors"))) == 1
+
+
+def test_settle_discards_prepared_round_to_redo_it(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    store = _store_with_prepared_round(root)
+
+    state = store.settle_prepared(keep=False)
+
+    assert state.committed_round == 0
+    assert state.state_checksum == "a" * 64
+    assert state.prepared_commit is None
+    assert len(list((root / "checkpoints").glob("*.safetensors"))) == 1
+    # The discarded round can be prepared again.
+    store.persist_prepared_commit(
+        committed_round=1,
+        algorithm_state={"layer.weight": np.array([3], dtype=np.float32)},
+        state_checksum="c" * 64,
+        schedule={"round_id": 1, "peer": "peer-1"},
+    )
+
+
+def test_settle_without_prepared_round_changes_nothing(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "run")
+    store.initialize(SealedManifest.model_validate(manifest_data()))
+
+    assert store.settle_prepared(keep=True) == store.load_state()
+
+
+def test_load_manifest_returns_the_sealed_manifest(tmp_path: Path) -> None:
+    manifest = SealedManifest.model_validate(manifest_data())
+    store = RunStore(tmp_path / "run")
+    store.initialize(manifest)
+
+    assert RunStore(tmp_path / "run").load_manifest() == manifest
+
+
+def test_committed_tensors_are_the_last_confirmed_round(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "run")
+    store.initialize(SealedManifest.model_validate(manifest_data()))
+    assert store.load_committed_tensors() is None
+
+    store = _store_with_prepared_round(tmp_path / "prepared")
+    committed = store.load_committed_tensors()
+
+    assert committed is not None
+    np.testing.assert_array_equal(
+        committed["layer.weight"], np.array([1], dtype=np.float32)
+    )
+
+
+def test_initial_checkpoint_is_kept_for_resume(tmp_path: Path) -> None:
+    source = tmp_path / "initial.safetensors"
+    source.write_bytes(b"initial weights")
+    digest = run_store_module.file_sha256(source)
+    store = RunStore(tmp_path / "run")
+
+    store.retain_initial_checkpoint(source, digest)
+    source.unlink()
+
+    kept = store.initial_checkpoint(digest)
+    assert kept.read_bytes() == b"initial weights"
+    store.retain_initial_checkpoint(kept, digest)  # already kept: no change
+
+
+def test_initial_checkpoint_must_match_the_manifest(tmp_path: Path) -> None:
+    source = tmp_path / "initial.safetensors"
+    source.write_bytes(b"initial weights")
+    store = RunStore(tmp_path / "run")
+
+    with pytest.raises(RunStoreError, match="does not match"):
+        store.retain_initial_checkpoint(source, "f" * 64)
+    with pytest.raises(RunStoreError, match="missing"):
+        store.initial_checkpoint("f" * 64)
+    assert not list((tmp_path / "run").glob("*initial*"))

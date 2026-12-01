@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -18,11 +19,13 @@ from dromeus.manifests.canonical import (
     canonical_json,
     canonical_json_bytes,
     file_sha256,
+    parse_sealed_json,
 )
 from dromeus.manifests.models import SealedManifest, Sha256
 from dromeus.persistence.archive import (
     ARCHIVE_VERSION,
     ArchiveState,
+    RunArchive,
     RunArchiveError,
     load_archive_state,
 )
@@ -34,6 +37,7 @@ class RunStoreError(RunError):
 
 
 JsonRecord = Mapping[str, object]
+_INITIAL_CHECKPOINT = "initial.safetensors"
 
 
 class RunStore:
@@ -241,7 +245,11 @@ class RunStore:
     def record_terminal(
         self, result: str, diagnostics: JsonRecord | None = None
     ) -> None:
-        """Record one terminal result; identical duplicate calls are idempotent."""
+        """Record one terminal result; identical duplicate calls are idempotent.
+
+        A failed run keeps its prepared commit: the peer may already have
+        confirmed that round, so only a resume can decide whether to keep it.
+        """
         with self._lock:
             if not result:
                 raise ValueError("terminal result must not be empty")
@@ -256,17 +264,100 @@ class RunStore:
                     return
                 raise RunStoreError("terminal result already recorded")
             next_state = state.as_json()
-            discarded = (
-                state.prepared_commit.algorithm_state
-                if result != "complete" and state.prepared_commit is not None
-                else None
-            )
-            if discarded is not None:
-                next_state["prepared_commit"] = None
             next_state["terminal"] = terminal
             _atomic_write_json(self._state_path, next_state)
-            if discarded is not None:
-                _remove_file(self._root / discarded.relative_path)
+
+    def exists(self) -> bool:
+        """Whether this directory already holds a run."""
+        return self._manifest_path.is_file() and self._state_path.is_file()
+
+    def load_manifest(self) -> SealedManifest:
+        """Return the sealed manifest of the run stored here."""
+        with self._lock:
+            try:
+                manifest = parse_sealed_json(self._manifest_path.read_bytes())
+            except (OSError, ValueError) as error:
+                raise RunStoreError(
+                    f"run store manifest is unreadable: {error}"
+                ) from error
+            if canonical_hash(manifest) != self.load_state().manifest_hash:
+                raise RunStoreError("run store state manifest does not match")
+            return manifest
+
+    def reopen(self) -> ArchiveState:
+        """Reopen an unfinished run for resume and start a new incarnation.
+
+        A recorded failure is cleared (the node's event log keeps it); a
+        completed run cannot be reopened.
+        """
+        with self._lock:
+            state = self._writable_state()
+            if state.terminal is not None and state.terminal.result == "complete":
+                raise RunStoreError("run is already complete")
+            next_state = state.as_json()
+            next_state["terminal"] = None
+            next_state["incarnation"] = state.incarnation + 1
+            _atomic_write_json(self._state_path, next_state)
+            return self.load_state()
+
+    def settle_prepared(self, *, keep: bool) -> ArchiveState:
+        """Confirm the prepared round (keep) or discard it so it is redone."""
+        with self._lock:
+            state = self._writable_state()
+            prepared = state.prepared_commit
+            if prepared is None:
+                return state
+            if keep:
+                return self.confirm_prepared_commit(
+                    committed_round=prepared.round_id,
+                    state_checksum=prepared.state_checksum,
+                )
+            next_state = state.as_json()
+            next_state["prepared_commit"] = None
+            _atomic_write_json(self._state_path, next_state)
+            _remove_file(self._root / prepared.algorithm_state.relative_path)
+            return self.load_state()
+
+    def retain_initial_checkpoint(self, source: Path, sha256: Sha256) -> None:
+        """Keep the group's initial checkpoint, which a resume loads first."""
+        with self._lock:
+            target = self._root / _INITIAL_CHECKPOINT
+            if target.is_file() and file_sha256(target) == sha256:
+                return
+            temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                shutil.copyfile(source, temporary)
+                if file_sha256(temporary) != sha256:
+                    raise RunStoreError(
+                        "initial checkpoint does not match the manifest"
+                    )
+                _fsync_file(temporary)
+                os.replace(temporary, target)
+                fsync_directory(self._root)
+            except OSError as error:
+                raise RunStoreError("could not keep the initial checkpoint") from error
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def initial_checkpoint(self, sha256: Sha256) -> Path:
+        """Return the kept initial checkpoint after checking its hash."""
+        path = self._root / _INITIAL_CHECKPOINT
+        try:
+            matches = path.is_file() and file_sha256(path) == sha256
+        except OSError as error:
+            raise RunStoreError("initial checkpoint is unreadable") from error
+        if not matches:
+            raise RunStoreError("initial checkpoint is missing or changed")
+        return path
+
+    def load_committed_tensors(self) -> dict[str, np.ndarray] | None:
+        """Return the last confirmed round's checkpoint, or None before round 0."""
+        with self._lock:
+            try:
+                checkpoint = RunArchive.open(self._root).algorithm_state
+                return None if checkpoint is None else checkpoint.load_tensors()
+            except RunArchiveError as error:
+                raise RunStoreError(str(error)) from error
 
     def _writable_state(self) -> ArchiveState:
         return self.load_state()
@@ -292,6 +383,7 @@ def _initial_state(manifest_hash: Sha256) -> dict[str, object]:
         "transfer_diagnostics": [],
         "consensus": [],
         "terminal": None,
+        "incarnation": 0,
     }
 
 
