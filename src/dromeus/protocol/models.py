@@ -18,6 +18,8 @@ MessageId = Identifier
 TransferId = Identifier
 AlgorithmId = Identifier
 RoundId = Annotated[int, Field(ge=0)]
+# A node's restart count within one run: 0 for the first start, +1 per resume.
+Incarnation = Annotated[int, Field(ge=0)]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PublicKey = Annotated[
     str, StringConstraints(min_length=1, max_length=512, pattern=r"^\S+$")
@@ -66,6 +68,7 @@ class MessageType(StrEnum):
     UPDATE_READY = "UPDATE_READY"
     ROUND_COMMITTED = "ROUND_COMMITTED"
     CONSENSUS_SKETCH = "CONSENSUS_SKETCH"
+    RESUME = "RESUME"
 
 
 class Envelope(DomainModel):
@@ -76,6 +79,7 @@ class Envelope(DomainModel):
     run_id: RunId
     manifest_hash: Sha256
     sender_public_key: PublicKey
+    sender_incarnation: Incarnation
     algorithm_id: AlgorithmId
     round_id: RoundId | None = None
     correlation_id: MessageId | None = None
@@ -143,6 +147,28 @@ class RunFailedMessage(DomainModel):
     reason: str
 
 
+class ResumeMessage(DomainModel):
+    """A restarted node's durable progress, sent to every member before resuming.
+
+    ``confirmed_round`` is -1 when no round was confirmed. ``prepared_round`` is
+    the round persisted but not yet confirmed, if any. A node still waiting for
+    the group sets ``wants_reply``; the answer does not, so answers never loop.
+    """
+
+    confirmed_round: int = Field(ge=-1)
+    prepared_round: RoundId | None = None
+    wants_reply: bool = False
+
+    @model_validator(mode="after")
+    def prepared_follows_confirmed(self) -> Self:
+        if (
+            self.prepared_round is not None
+            and self.prepared_round != self.confirmed_round + 1
+        ):
+            raise ValueError("prepared round must follow the confirmed round")
+        return self
+
+
 def create_envelope(
     *,
     message_type: MessageType,
@@ -152,6 +178,7 @@ def create_envelope(
     sender_public_key: PublicKey,
     algorithm_id: AlgorithmId,
     payload: bytes,
+    sender_incarnation: Incarnation = 0,
     round_id: RoundId | None = None,
     correlation_id: MessageId | None = None,
 ) -> Envelope:
@@ -161,6 +188,7 @@ def create_envelope(
         run_id=run_id,
         manifest_hash=manifest_hash,
         sender_public_key=sender_public_key,
+        sender_incarnation=sender_incarnation,
         algorithm_id=algorithm_id,
         round_id=round_id,
         correlation_id=correlation_id,
@@ -178,6 +206,7 @@ __all__ = [
     "DomainModel",
     "Envelope",
     "Identifier",
+    "Incarnation",
     "JoinAccepted",
     "JoinRequest",
     "MAGIC",
@@ -186,6 +215,7 @@ __all__ = [
     "PairCommitMessage",
     "PublicKey",
     "ReadyMessage",
+    "ResumeMessage",
     "RoundId",
     "RunFailedMessage",
     "RunId",

@@ -18,7 +18,7 @@ from dromeus.manifests.models import (
     Sha256,
 )
 from dromeus.protocol.codec import EnvelopeError, decode_envelope
-from dromeus.protocol.models import Envelope, MessageType
+from dromeus.protocol.models import Envelope, Incarnation, MessageType
 from dromeus.telemetry.events import EventSink, emit_event
 from dromeus.transport.interface import AsyncTransport, TransportError
 
@@ -31,6 +31,7 @@ CONTROL_TYPES = {
     MessageType.START_ACK,
     MessageType.RUN_FAILED,
     MessageType.RUN_COMPLETE,
+    MessageType.RESUME,
 }
 TRANSFER_TYPES = {
     MessageType.TRANSFER_BEGIN,
@@ -92,10 +93,14 @@ class Receiver:
         }
         # Values are the message round for round-tracked types, else None.
         # Round-tracked entries are pruned once the round window rejects them.
-        self._seen_messages: dict[MessageId, RoundId | None] = {}
+        # Keys carry the sender incarnation: a restarted node reuses message ids.
+        self._seen_messages: dict[tuple[Incarnation, MessageId], RoundId | None] = {}
         self._seen_idempotent_messages: dict[
-            tuple[PublicKey, MessageId], RoundId | None
+            tuple[PublicKey, Incarnation, MessageId], RoundId | None
         ] = {}
+        # The newest incarnation seen from each sender. A node restarts only
+        # after its previous process stopped, so older incarnations are stale.
+        self._incarnations: dict[PublicKey, Incarnation] = {}
         self._future_round_messages: list[Envelope] = []
         self._future_round_transfer_by_sender: dict[PublicKey, MessageId] = {}
         self._task: asyncio.Task[None] | None = None
@@ -133,14 +138,7 @@ class Receiver:
                 )
                 should_route = self._validate_envelope(envelope)
             except (EnvelopeError, ReceiverError, TransportError) as error:
-                self.stats.rejected_messages += 1
-                emit_event(
-                    "message_rejected",
-                    run_id=self._policy.run_id,
-                    peer_id=inbound.sender_public_key,
-                    error=str(error),
-                    sink=self.event_sink,
-                )
+                self._reject(inbound.sender_public_key, str(error))
                 continue
             if should_route:
                 should_route = await self._route(envelope)
@@ -157,6 +155,34 @@ class Receiver:
                 sink=self.event_sink,
             )
 
+    def _reject(self, sender: PublicKey, error: str) -> None:
+        self.stats.rejected_messages += 1
+        emit_event(
+            "message_rejected",
+            run_id=self._policy.run_id,
+            peer_id=sender,
+            error=error,
+            sink=self.event_sink,
+        )
+
+    def _is_superseded(self, envelope: Envelope) -> bool:
+        latest = self._incarnations.get(envelope.sender_public_key, 0)
+        return envelope.sender_incarnation < latest
+
+    def _observe_incarnation(self, envelope: Envelope) -> None:
+        sender = envelope.sender_public_key
+        if self._is_superseded(envelope):
+            raise ReceiverError("message from an earlier incarnation")
+        if envelope.sender_incarnation == self._incarnations.get(sender, 0):
+            return
+        self._incarnations[sender] = envelope.sender_incarnation
+        self._future_round_messages = [
+            buffered
+            for buffered in self._future_round_messages
+            if not self._is_superseded(buffered)
+        ]
+        self._index_future_transfers()
+
     def _validate_envelope(self, envelope: Envelope) -> bool:
         if self._policy.run_id is not None and envelope.run_id != self._policy.run_id:
             raise ReceiverError("unexpected run id")
@@ -170,20 +196,26 @@ class Receiver:
             and envelope.algorithm_id != self._policy.algorithm_id
         ):
             raise ReceiverError("unexpected algorithm id")
+        self._observe_incarnation(envelope)
         tracked_round = (
             envelope.round_id
             if envelope.message_type in ROUND_TRACKED_TYPES
             else None
         )
-        idempotent_key: tuple[PublicKey, MessageId] | None = None
+        idempotent_key: tuple[PublicKey, Incarnation, MessageId] | None = None
         if envelope.message_type in IDEMPOTENT_TYPES:
-            idempotent_key = (envelope.sender_public_key, envelope.message_id)
+            idempotent_key = (
+                envelope.sender_public_key,
+                envelope.sender_incarnation,
+                envelope.message_id,
+            )
             if idempotent_key in self._seen_idempotent_messages:
                 return False
         elif envelope.message_type not in TRANSFER_TYPES | ACK_TYPES:
-            if envelope.message_id in self._seen_messages:
+            seen_key = (envelope.sender_incarnation, envelope.message_id)
+            if seen_key in self._seen_messages:
                 raise ReceiverError("replayed message id")
-            self._seen_messages[envelope.message_id] = tracked_round
+            self._seen_messages[seen_key] = tracked_round
         if (
             envelope.message_type in ROUND_TRACKED_TYPES
             and envelope.round_id is not None
@@ -211,6 +243,7 @@ class Receiver:
         if envelope.round_id == current_round + 1:
             if any(
                 buffered.sender_public_key == envelope.sender_public_key
+                and buffered.sender_incarnation == envelope.sender_incarnation
                 and buffered.message_id == envelope.message_id
                 for buffered in self._future_round_messages
             ):
@@ -292,11 +325,19 @@ class Receiver:
         *,
         timeout_seconds: float | None = None,
     ) -> Envelope:
-        """Return the next validated message for a protocol channel."""
+        """Return the next validated message for a protocol channel.
+
+        Messages queued before their sender restarted are dropped here.
+        """
         queue = self._queues[channel]
-        if timeout_seconds is None:
-            return await queue.get()
-        return await asyncio.wait_for(queue.get(), timeout=timeout_seconds)
+        async with asyncio.timeout(timeout_seconds):
+            while True:
+                envelope = await queue.get()
+                if not self._is_superseded(envelope):
+                    return envelope
+                self._reject(
+                    envelope.sender_public_key, "message from an earlier incarnation"
+                )
 
     def configure_sealed_run(
         self,
@@ -326,14 +367,17 @@ class Receiver:
             for envelope in self._future_round_messages
             if envelope.round_id != next_round
         ]
+        self._index_future_transfers()
+        for envelope in ready:
+            await self._route(envelope)
+
+    def _index_future_transfers(self) -> None:
         self._future_round_transfer_by_sender = {
             envelope.sender_public_key: envelope.correlation_id
             for envelope in self._future_round_messages
             if envelope.message_type in TRANSFER_TYPES
             and envelope.correlation_id is not None
         }
-        for envelope in ready:
-            await self._route(envelope)
 
 
 _K = TypeVar("_K")

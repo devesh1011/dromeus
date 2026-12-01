@@ -22,6 +22,7 @@ from dromeus.protocol.models import (
     MessageType,
     PairCommitMessage,
     ReadyMessage,
+    ResumeMessage,
     RunFailedMessage,
     create_envelope,
 )
@@ -95,6 +96,7 @@ async def _send(
     message_id: str,
     *,
     round_id: int = 4,
+    incarnation: int = 0,
 ) -> None:
     digest = hashlib.sha256(b"chunk").hexdigest()
     payloads = {
@@ -118,6 +120,9 @@ async def _send(
         MessageType.RUN_FAILED: encode_message(
             RunFailedMessage(round_id=round_id, error_type="Test", reason="test")
         ),
+        MessageType.RESUME: encode_message(
+            ResumeMessage(confirmed_round=round_id - 1, prepared_round=round_id)
+        ),
     }
     await sender.send(
         "local",
@@ -128,6 +133,7 @@ async def _send(
                 run_id="receiver-backpressure",
                 manifest_hash="a" * 64,
                 sender_public_key=await sender.local_public_key(),
+                sender_incarnation=incarnation,
                 algorithm_id="noloco",
                 round_id=round_id,
                 correlation_id="transfer",
@@ -592,6 +598,118 @@ def test_replay_memory_stays_bounded_across_rounds() -> None:
                 while sink.records[-1]["event"] != "message_rejected":
                     await asyncio.sleep(0.01)
             assert sink.records[-1]["error"] == "stale message"
+        finally:
+            await _cleanup(receiver)
+
+    asyncio.run(run())
+
+
+def _rejections(sink: RecordingSink) -> list[object]:
+    return [
+        record["error"]
+        for record in sink.records
+        if record["event"] == "message_rejected"
+    ]
+
+
+def test_run_failure_from_an_earlier_incarnation_is_rejected() -> None:
+    """A restarted peer's stale RUN_FAILED must not stop the resumed run."""
+
+    async def run() -> None:
+        receiver, inbound, senders, sink = _setup(world_size=4)
+        await receiver.start()
+        try:
+            await _send(senders[0], MessageType.RESUME, "resume", incarnation=1)
+            await _send(senders[0], MessageType.RUN_FAILED, "failed", incarnation=0)
+            await inbound.wait_for_received(2)
+            await asyncio.sleep(0.05)
+
+            resume = await receiver.receive(MessageChannel.CONTROL, timeout_seconds=1)
+            assert resume.message_type is MessageType.RESUME
+            with pytest.raises(TimeoutError):
+                await receiver.receive(MessageChannel.CONTROL, timeout_seconds=0.05)
+            assert _rejections(sink) == ["message from an earlier incarnation"]
+        finally:
+            await _cleanup(receiver)
+
+    asyncio.run(run())
+
+
+def test_queued_message_is_dropped_once_its_sender_restarts() -> None:
+    """A stale message delivered before the restart is never handed out."""
+
+    async def run() -> None:
+        receiver, inbound, senders, sink = _setup(world_size=4)
+        await receiver.start()
+        try:
+            await _send(senders[0], MessageType.RUN_FAILED, "failed", incarnation=0)
+            await _send(senders[0], MessageType.RESUME, "resume", incarnation=1)
+            await inbound.wait_for_received(2)
+            await asyncio.sleep(0.05)
+
+            received = await receiver.receive(
+                MessageChannel.CONTROL, timeout_seconds=1
+            )
+            assert received.message_type is MessageType.RESUME
+            assert received.sender_incarnation == 1
+            assert _rejections(sink) == ["message from an earlier incarnation"]
+        finally:
+            await _cleanup(receiver)
+
+    asyncio.run(run())
+
+
+def test_restarted_sender_may_reuse_message_ids() -> None:
+    """Round message ids are deterministic, so a resumed node sends them again."""
+
+    async def run() -> None:
+        receiver, inbound, senders, sink = _setup(world_size=4)
+        await receiver.start()
+        try:
+            await _send(senders[0], MessageType.UPDATE_READY, "update-ready-4")
+            await _send(senders[0], MessageType.RUN_FAILED, "run-failed-4")
+            await inbound.wait_for_received(2)
+            first = await receiver.receive(
+                MessageChannel.PAIR_COMMIT, timeout_seconds=1
+            )
+            await receiver.receive(MessageChannel.CONTROL, timeout_seconds=1)
+
+            for message_type, message_id in (
+                (MessageType.UPDATE_READY, "update-ready-4"),
+                (MessageType.RUN_FAILED, "run-failed-4"),
+            ):
+                await _send(senders[0], message_type, message_id, incarnation=1)
+            await inbound.wait_for_received(4)
+            again = await receiver.receive(
+                MessageChannel.PAIR_COMMIT, timeout_seconds=1
+            )
+            failed = await receiver.receive(MessageChannel.CONTROL, timeout_seconds=1)
+
+            assert (first.sender_incarnation, again.sender_incarnation) == (0, 1)
+            assert failed.sender_incarnation == 1
+            assert _rejections(sink) == []
+        finally:
+            await _cleanup(receiver)
+
+    asyncio.run(run())
+
+
+def test_buffered_future_round_message_is_dropped_once_its_sender_restarts() -> (
+    None
+):
+    async def run() -> None:
+        receiver, inbound, senders, sink = _setup(world_size=4, current_round=4)
+        await receiver.start()
+        try:
+            await _send(senders[0], MessageType.UPDATE_READY, "update-5", round_id=5)
+            await _send(senders[0], MessageType.RESUME, "resume", incarnation=1)
+            await inbound.wait_for_received(2)
+            await receiver.receive(MessageChannel.CONTROL, timeout_seconds=1)
+
+            await receiver.advance_round(5)
+            with pytest.raises(TimeoutError):
+                await receiver.receive(MessageChannel.PAIR_COMMIT, timeout_seconds=0.05)
+            assert _rejections(sink) == []
         finally:
             await _cleanup(receiver)
 

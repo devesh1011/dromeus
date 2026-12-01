@@ -14,7 +14,7 @@ from dromeus.manifests.models import (
     TransportLimits,
 )
 from dromeus.protocol.codec import encode_envelope
-from dromeus.protocol.models import MessageType, create_envelope
+from dromeus.protocol.models import Incarnation, MessageType, create_envelope
 from dromeus.transport.outbound_scheduler import (
     OutboundScheduler,
     Priority,
@@ -34,6 +34,7 @@ class EnvelopeSender:
     manifest_hash: Sha256
     algorithm_id: AlgorithmId
     transport_limits: TransportLimits
+    incarnation: Incarnation = 0
 
     def for_manifest(self, manifest_hash: Sha256) -> EnvelopeSender:
         """Return the same sender bound to a sealed manifest."""
@@ -56,6 +57,7 @@ class EnvelopeSender:
             run_id=self.run_id,
             manifest_hash=self.manifest_hash,
             sender_public_key=self.local_public_key,
+            sender_incarnation=self.incarnation,
             algorithm_id=self.algorithm_id,
             round_id=round_id,
             correlation_id=correlation_id,

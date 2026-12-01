@@ -7,7 +7,12 @@ from dromeus.protocol.codec import (
     decode_envelope,
     encode_envelope,
 )
-from dromeus.protocol.models import MessageType, create_envelope
+from dromeus.protocol.models import (
+    Envelope,
+    MessageType,
+    ResumeMessage,
+    create_envelope,
+)
 
 HASH = "a" * 64
 PEERS = frozenset({"peer-0", "peer-1", "peer-2", "peer-3"})
@@ -114,3 +119,65 @@ def test_corrupt_payload_is_rejected() -> None:
 def replace_bytes(value: bytes, old: bytes, new: bytes) -> bytes:
     assert old in value
     return value.replace(old, new, 1)
+
+
+def test_envelope_carries_the_sender_incarnation() -> None:
+    encoded = encode_envelope(
+        create_envelope(
+            message_type=MessageType.RESUME,
+            message_id="resume-1",
+            run_id="run-001",
+            manifest_hash=HASH,
+            sender_public_key="peer-0",
+            sender_incarnation=3,
+            algorithm_id="noloco",
+            payload=b"resume",
+        )
+    )
+
+    decoded = decode_envelope(
+        encoded, authenticated_sender="peer-0", participant_keys=PEERS
+    )
+
+    assert decoded.sender_incarnation == 3
+
+
+@pytest.mark.parametrize("incarnation", [None, -1])
+def test_envelope_requires_a_valid_sender_incarnation(
+    incarnation: int | None,
+) -> None:
+    value = create_envelope(
+        message_type=MessageType.READY,
+        message_id="ready-1",
+        run_id="run-001",
+        manifest_hash=HASH,
+        sender_public_key="peer-0",
+        algorithm_id="noloco",
+        payload=b"ready",
+    ).model_dump(mode="python")
+    if incarnation is None:
+        del value["sender_incarnation"]
+    else:
+        value["sender_incarnation"] = incarnation
+
+    with pytest.raises(ValueError, match="sender_incarnation"):
+        Envelope.model_validate(value)
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "prepared"), [(-1, None), (-1, 0), (6, None), (6, 7)]
+)
+def test_resume_message_accepts_durable_progress(
+    confirmed: int, prepared: int | None
+) -> None:
+    message = ResumeMessage(confirmed_round=confirmed, prepared_round=prepared)
+
+    assert (message.confirmed_round, message.prepared_round) == (confirmed, prepared)
+
+
+@pytest.mark.parametrize(("confirmed", "prepared"), [(-2, None), (6, 6), (6, 8)])
+def test_resume_message_rejects_impossible_progress(
+    confirmed: int, prepared: int | None
+) -> None:
+    with pytest.raises(ValueError):
+        ResumeMessage(confirmed_round=confirmed, prepared_round=prepared)
