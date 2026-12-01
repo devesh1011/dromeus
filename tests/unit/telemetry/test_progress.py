@@ -21,9 +21,11 @@ from dromeus.telemetry.progress import (
     NodeReady,
     NodeStarted,
     Progress,
+    ResumeStarted,
     RoundCommitted,
     RunCompleted,
     RunFailed,
+    RunResumed,
     parse_progress,
     read_progress,
 )
@@ -103,6 +105,30 @@ def test_parse_maps_lifecycle_events() -> None:
             committed_rounds=3,
         )
     ) == RunCompleted(committed_rounds=3)
+
+
+def test_parse_maps_resume_events() -> None:
+    assert parse_progress(
+        event_record(
+            "resume_started",
+            run_id=RUN_ID,
+            peer_id="p0",
+            manifest_hash=MANIFEST,
+            incarnation=2,
+        )
+    ) == ResumeStarted(run_id=RUN_ID, incarnation=2)
+    assert parse_progress(
+        event_record(
+            "run_resumed",
+            run_id=RUN_ID,
+            manifest_hash=MANIFEST,
+            node_id="p0",
+            incarnation=2,
+            round_id=4,
+            prepared_round=4,
+            prepared_kept=False,
+        )
+    ) == RunResumed(round_id=4)
 
 
 def test_parse_round_metrics_sums_timing_and_keeps_fields() -> None:
@@ -426,3 +452,55 @@ def test_follow_reads_what_the_node_logged_before_it_stopped(tmp_path: Path) -> 
     )
 
     assert [type(item) for item in items] == [RoundCommitted, RunFailed]
+
+
+def _failed_record(round_id: int = 3) -> dict[str, object]:
+    return event_record("run_failed", run_id=RUN_ID, round_id=round_id, error="lost")
+
+
+def test_read_continues_past_a_failure_when_the_node_restarted(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "dromeus.jsonl"
+    records = [
+        event_record("node_start", run_id=RUN_ID, role="peer"),
+        _failed_record(),
+        event_record("node_start", run_id=RUN_ID, role="peer"),
+        event_record("resume_started", run_id=RUN_ID, incarnation=1),
+        event_record("run_resumed", run_id=RUN_ID, round_id=3),
+        event_record("node_complete", run_id=RUN_ID, committed_rounds=5),
+    ]
+    path.write_bytes(b"".join(_line(record) for record in records))
+
+    for follow in (False, True):
+        items = list(
+            read_progress(
+                path, follow=follow, poll_seconds=0.01, is_running=lambda: True
+            )
+        )
+        assert items == [
+            NodeStarted(run_id=RUN_ID, role="peer"),
+            RunFailed(error="lost", round_id=3),
+            NodeStarted(run_id=RUN_ID, role="peer"),
+            ResumeStarted(run_id=RUN_ID, incarnation=1),
+            RunResumed(round_id=3),
+            RunCompleted(committed_rounds=5),
+        ]
+
+
+def test_follow_ends_at_a_failure_once_the_node_stops(tmp_path: Path) -> None:
+    path = tmp_path / "dromeus.jsonl"
+    path.write_bytes(
+        _line(event_record("node_start", run_id=RUN_ID, role="peer"))
+        + _line(_failed_record())
+    )
+    expected = [
+        NodeStarted(run_id=RUN_ID, role="peer"),
+        RunFailed(error="lost", round_id=3),
+    ]
+
+    stopped = read_progress(
+        path, follow=True, poll_seconds=0.01, is_running=lambda: False
+    )
+    assert list(stopped) == expected  # no "stopped without a result" after it
+    assert list(read_progress(path, follow=True, poll_seconds=0.01)) == expected

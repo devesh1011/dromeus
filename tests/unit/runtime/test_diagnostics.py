@@ -10,12 +10,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from support.sample_manifest import sealed_for
 
 from dromeus import diagnostics
 from dromeus.application import installed_versions, load_draft, make_plan
 from dromeus.diagnostics import Finding, Status, diagnose, system_clock_synchronized
 from dromeus.manifests.canonical import canonical_json
 from dromeus.membership.formation import create_invitation
+from dromeus.persistence.run_store import RunStore
 from dromeus.training.task import TrainingTask
 from dromeus.transport.interface import TransportError
 from examples.custom_training import task as example_task
@@ -34,6 +36,7 @@ PARTICIPANT_CHECKS = [
     "config",
     "plan",
     "axl build",
+    "resume",
     "axl bridge",
     "node key",
     "peers",
@@ -286,6 +289,7 @@ def test_unreachable_bridge_fails_and_skips_node_key_and_peers(
         "config",
         "plan",
         "axl build",
+        "resume",
         "axl bridge",
         "invitation",
         "clock",
@@ -479,3 +483,58 @@ def test_draft_pinning_another_axl_build_warns(
     assert finding.status is Status.WARN
     assert finding.detail == f"plan pins AXL 1.0.0; {expected}"
     assert "1.0.0" in (finding.fix or "")
+
+
+def _stored_run(tmp_path: Path) -> RunStore:
+    """The run store of a run of the config's plan, as a failed node left it."""
+    store = RunStore(tmp_path / "run" / "run-store")
+    store.initialize(sealed_for(load_draft(tmp_path / "draft.yaml")))
+    store.record_terminal("failed", {"error": "peer failed"})
+    return store
+
+
+def test_unfinished_run_is_resumed_without_an_invitation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_draft(tmp_path / "draft.yaml")
+    config_path = _write_config(tmp_path)  # no invitation: a resume needs none
+    _stored_run(tmp_path)
+    _bridge(monkeypatch, HEALTHY_TOPOLOGY)
+
+    findings = _diagnose(config_path)
+
+    assert _checks(findings) == [
+        check for check in PARTICIPANT_CHECKS if check != "invitation"
+    ]
+    assert all(finding.status is Status.OK for finding in findings)
+    assert _finding(findings, "resume").detail == (
+        "resumes run diag-001 from round 0; every member must restart"
+    )
+
+
+def test_fresh_output_dir_starts_a_new_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = _ready(tmp_path)
+    _bridge(monkeypatch, HEALTHY_TOPOLOGY)
+
+    resume = _finding(_diagnose(config_path), "resume")
+
+    assert resume.status is Status.OK
+    assert resume.detail == "no earlier run; starts a new run"
+
+
+def test_completed_run_in_output_dir_fails_the_resume_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config_path = _ready(tmp_path)
+    store = RunStore(tmp_path / "run" / "run-store")
+    store.initialize(sealed_for(load_draft(tmp_path / "draft.yaml")))
+    store.record_terminal("complete")
+    _bridge(monkeypatch, HEALTHY_TOPOLOGY)
+
+    finding = _problem(_diagnose(config_path), "resume")
+
+    assert finding.status is Status.FAIL
+    assert "already complete" in finding.detail
+    assert finding.fix == diagnostics.RESUME_FIX

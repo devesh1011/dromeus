@@ -258,7 +258,7 @@ def _doctor(args: argparse.Namespace) -> ExitCode:
 def _watch(args: argparse.Namespace) -> ExitCode:
     from dromeus.telemetry.events import event_log_path
     from dromeus.telemetry.liveness import node_is_running
-    from dromeus.telemetry.progress import RunFailed, read_progress
+    from dromeus.telemetry.progress import NodeStarted, RunFailed, read_progress
 
     output_dir = cast(Path, args.output_dir)
     code = ExitCode.OK
@@ -270,6 +270,8 @@ def _watch(args: argparse.Namespace) -> ExitCode:
         print(describe_progress(item), flush=True)
         if isinstance(item, RunFailed):
             code = ExitCode.RUN_FAILED
+        elif isinstance(item, NodeStarted):
+            code = ExitCode.OK  # restarted after a failure, to resume
     return code
 
 
@@ -279,8 +281,10 @@ def describe_progress(item: Progress) -> str:
         ConsensusMeasured,
         NodeReady,
         NodeStarted,
+        ResumeStarted,
         RoundCommitted,
         RunCompleted,
+        RunResumed,
     )
 
     match item:
@@ -288,6 +292,13 @@ def describe_progress(item: Progress) -> str:
             return f"node started: run {item.run_id} as {item.role}"
         case NodeReady():
             return f"group formed: manifest {item.manifest_hash[:16]}"
+        case ResumeStarted():
+            return (
+                f"resuming run {item.run_id} (restart {item.incarnation}): "
+                "waiting for every member to restart"
+            )
+        case RunResumed():
+            return f"group resumed: continuing from round {item.round_id}"
         case RoundCommitted():
             loss = "-" if item.local_loss is None else f"{item.local_loss:.4g}"
             metrics = "".join(

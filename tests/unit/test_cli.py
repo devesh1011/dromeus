@@ -323,6 +323,26 @@ def test_watch_exits_with_run_failed(
     )
 
 
+def test_watch_follows_a_node_restarted_to_resume(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_log(tmp_path, fail=True)
+    sink = JsonlEventSink(event_log_path(tmp_path))
+    emit_event("node_start", run_id="r", role="initiator", sink=sink)
+    emit_event("resume_started", run_id="r", incarnation=1, sink=sink)
+    emit_event("run_resumed", run_id="r", round_id=1, sink=sink)
+
+    code = main(["watch", "--output-dir", str(tmp_path), "--once"])
+
+    assert code == ExitCode.OK
+    assert capsys.readouterr().out.splitlines()[-4:] == [
+        "run failed in round 1: peer lost",
+        "node started: run r as initiator",
+        "resuming run r (restart 1): waiting for every member to restart",
+        "group resumed: continuing from round 1",
+    ]
+
+
 def test_watch_exits_when_the_node_stopped_without_a_result(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -57,6 +57,7 @@ def test_doctor_passes_on_a_connected_axl_node(tmp_path: Path) -> None:
         ("plan", Status.OK),
         ("task", Status.OK),
         ("axl build", Status.OK if bundled_axl_version() else Status.WARN),
+        ("resume", Status.OK),
         ("axl bridge", Status.OK),
         ("node key", Status.OK),
         ("peers", Status.OK),

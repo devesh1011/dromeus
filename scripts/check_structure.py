@@ -26,7 +26,7 @@ ALLOWED: dict[str, frozenset[str]] = {
         {"application", "diagnostics", "manifests", "node", "telemetry", "training"}
     ),
     "diagnostics": frozenset(
-        {"application", "manifests", "node", "training", "transport"}
+        {"application", "manifests", "node", "runtime", "training", "transport"}
     ),
     "gossip": frozenset(
         {

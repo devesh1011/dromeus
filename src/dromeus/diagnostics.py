@@ -1,10 +1,10 @@
 """Check whether this machine is ready to run a node, without training.
 
 `dromeus doctor` prints the findings from `diagnose`. Each check looks at one
-thing (the node config, the plan, the AXL build and bridge, peer links, the
-invitation, the clock) and records what it saw. A finding that is not OK
-carries one line telling the user what to do. Nothing here joins a group or
-trains a model.
+thing (the node config, the plan, an earlier run to resume, the AXL build and
+bridge, peer links, the invitation, the clock) and records what it saw. A
+finding that is not OK carries one line telling the user what to do. Nothing
+here joins a group or trains a model.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from dromeus.errors import ConfigError, DromeusError, PlanError, TaskError, one_
 from dromeus.manifests.canonical import canonical_hash
 from dromeus.manifests.models import DraftRunSpec, Invitation
 from dromeus.node import NodeConfig, NodeRole, load_node_config
+from dromeus.runtime import FailureConfig, stored_run_to_resume
 from dromeus.training.task import TrainingTask
 from dromeus.transport.axl import AXLBridgeConfig, AXLTransport
 from dromeus.transport.interface import TransportError
@@ -94,6 +95,10 @@ INVITATION_PLAN_FIX = (
 INVITATION_EXPIRED_FIX = (
     "Ask the initiator for a fresh invitation, or check this machine's clock."
 )
+RESUME_FIX = (
+    "Set output_dir to a new directory to start a new run; keep the old one if "
+    "you need its results."
+)
 CLOCK_FAIL_FIX = (
     "Enable NTP on this machine, for example `timedatectl set-ntp true` or chrony."
 )
@@ -150,8 +155,11 @@ async def diagnose(
     findings.append(plan_finding)
     if draft is not None and task is not None:
         findings.append(_check_task(draft, task))
+    resuming = False
     if draft is not None:
         findings.append(_check_axl_build(draft))
+        resume_finding, resuming = _check_resume(config, draft)
+        findings.append(resume_finding)
 
     bridge_finding, topology = await _check_bridge(config.axl_bridge_url)
     findings.append(bridge_finding)
@@ -159,7 +167,7 @@ async def diagnose(
         findings.append(_check_node_key(topology))
         findings.append(_check_peers(topology))
 
-    if draft is not None and config.role is NodeRole.PARTICIPANT:
+    if draft is not None and config.role is NodeRole.PARTICIPANT and not resuming:
         findings.append(_check_invitation(config, draft))
 
     findings.append(_check_clock(clock_synchronized))
@@ -211,6 +219,25 @@ def _check_axl_build(draft: DraftRunSpec) -> Finding:
         detail,
         f"make sure the AXL at axl_bridge_url is build {pinned}",
     )
+
+
+def _check_resume(config: NodeConfig, draft: DraftRunSpec) -> tuple[Finding, bool]:
+    """Whether output_dir holds a run `dromeus run` will resume, or none at all."""
+    run_store = FailureConfig.for_output_dir(config.output_dir).run_store
+    try:
+        manifest = stored_run_to_resume(run_store, draft)
+        state = None if manifest is None else run_store.load_state()
+    except DromeusError as error:
+        return Finding("resume", Status.FAIL, one_line(str(error)), RESUME_FIX), False
+    if manifest is None or state is None:
+        return Finding("resume", Status.OK, "no earlier run; starts a new run"), False
+    detail = (
+        f"resumes run {manifest.run_id} after round {state.committed_round} "
+        f"of {manifest.round_count}; every member must restart"
+        if state.committed_round >= 0
+        else f"resumes run {manifest.run_id} from round 0; every member must restart"
+    )
+    return Finding("resume", Status.OK, detail), True
 
 
 async def _check_bridge(base_url: str) -> tuple[Finding, dict[str, object] | None]:
