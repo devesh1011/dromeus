@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dromeus"
-version = "0.4.0rc2"
+version = "0.4.0rc3"
 description = "Decentralized federated learning over AXL"
 readme = "README.md"
 requires-python = ">=3.11"
