@@ -4,7 +4,7 @@ Write the shared draft once, on one machine:
 
     dromeus draft examples/custom-regression-draft.yaml \\
         --task examples.custom_training:task --run-id custom-regression \\
-        --participants 4 --rounds 20 --local-steps 10
+        --num-nodes 4 --num-rounds 20 --steps-per-round 10
 
 Then run every node, each with its own data file:
 
@@ -27,16 +27,11 @@ from torch.utils.data import TensorDataset
 
 import dromeus
 
-MODEL_DEFINITION = "regression: Linear(3,7), Tanh, Linear(7,1); float32"
-TASK_DEFINITION = "regression: three float32 features; scalar float32 target"
-LOSS_DEFINITION = "Huber loss, delta 1, one value per record"
-
-
 def build_model() -> nn.Module:
     return nn.Sequential(nn.Linear(3, 7), nn.Tanh(), nn.Linear(7, 1))
 
 
-def huber_per_record(model: nn.Module, batch: tuple[torch.Tensor, ...]) -> torch.Tensor:
+def huber_per_example(model: nn.Module, batch: tuple[torch.Tensor, ...]) -> torch.Tensor:
     inputs, targets = batch
     losses = nn.functional.huber_loss(model(inputs), targets, reduction="none")
     return losses.mean(dim=1)
@@ -61,19 +56,13 @@ def evaluate(model: nn.Module) -> dict[str, float]:
 def task() -> dromeus.TrainingTask:
     """The task every node builds identically."""
     return dromeus.TrainingTask(
-        model_factory=build_model,
-        batch_adapter=dromeus.TensorBatchAdapter(
-            example=(torch.zeros(2, 3), torch.zeros(2, 1)),
-            definition="inputs [B,3] float32, targets [B,1] float32",
-        ),
-        loss_per_record=huber_per_record,
-        model_definition=MODEL_DEFINITION,
-        task_definition=TASK_DEFINITION,
-        loss_definition=LOSS_DEFINITION,
-        implementation_hash=dromeus.code_hash(Path(__file__)),
+        model_init=build_model,
+        example_batch=(torch.zeros(2, 3), torch.zeros(2, 1)),
+        per_example_loss=huber_per_example,
         optimizer=dromeus.Optimizer.adam(learning_rate=0.005),
         batch_size=8,
-        public_evaluate=evaluate,
+        compute_metrics=evaluate,
+        description="Huber regression: three float32 features, one float32 target",
     )
 
 
@@ -87,7 +76,7 @@ def local_data(path: Path) -> dromeus.LocalData:
         raise ValueError("expected inputs [N,3] and targets [N,1]")
     return dromeus.LocalData(
         dataset=TensorDataset(torch.from_numpy(inputs), torch.from_numpy(targets)),
-        data_identity=hashlib.sha256(path.read_bytes()).hexdigest(),
+        dataset_id=hashlib.sha256(path.read_bytes()).hexdigest(),
     )
 
 
