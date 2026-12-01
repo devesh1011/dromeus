@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import cast
 
 import pytest
-from support.sample_manifest import manifest_data
+from support.sample_manifest import manifest_data, sealed_for
 
 from dromeus import node as node_module
 from dromeus.application import installed_versions
@@ -17,6 +18,7 @@ from dromeus.node import NodeRole, load_node_config
 from dromeus.runtime import ParticipantFormation, TrainingConfig
 from dromeus.telemetry.events import JsonlEventSink
 from dromeus.training.state import InitialCheckpoint
+from dromeus.training.task import TrainingTask
 from dromeus.transport.axl import AXLTransport
 from dromeus.transport.interface import TransportError
 
@@ -370,3 +372,149 @@ def test_failed_topology_snapshot_is_logged_and_does_not_fail_the_node(
     assert records[0]["run_id"] == "run-1"
     assert records[0]["snapshot"] == "topology-complete.json"
     assert records[0]["error"] == "failed to query AXL topology"
+
+
+def _installed_plan(tmp_path: Path) -> DraftRunSpec:
+    """Write a plan for the installed Dromeus and PyTorch and return it."""
+    draft_data = SealedManifest.model_validate(manifest_data()).model_dump(
+        mode="python"
+    )
+    for field in (
+        "draft_hash",
+        "participants",
+        "initial_checkpoint_hash",
+        "tensor_schema",
+    ):
+        del draft_data[field]
+    dromeus_version, pytorch_version = installed_versions()
+    draft_data["environment"] = {
+        **draft_data["environment"],
+        "dromeus_version": dromeus_version,
+        "pytorch_version": pytorch_version,
+    }
+    draft = DraftRunSpec.model_validate(draft_data)
+    (tmp_path / "draft.yaml").write_text(draft.model_dump_json(), encoding="utf-8")
+    return draft
+
+
+def _participant_config(tmp_path: Path) -> node_module.NodeConfig:
+    return node_module.NodeConfig(
+        role=NodeRole.PARTICIPANT,
+        plan_path=tmp_path / "draft.yaml",
+        axl_bridge_url="http://127.0.0.1:9002",
+        output_dir=tmp_path / "run",
+        invitation_path=tmp_path / "never-delivered.json",
+        invitation_timeout_seconds=42,
+    )
+
+
+def test_node_resumes_the_unfinished_run_in_its_output_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dromeus.application import LocalData
+    from dromeus.node import Node
+    from dromeus.persistence.run_store import RunStore
+    from dromeus.runtime import NodeRunResult, ResumeFormation
+    from dromeus.telemetry.events import event_log_path
+
+    draft = _installed_plan(tmp_path)
+    manifest = sealed_for(draft)
+    store = RunStore(tmp_path / "run" / "run-store")
+    store.initialize(manifest)
+    store.record_terminal("failed", {"error": "peer failed"})
+    captured: dict[str, object] = {}
+
+    class FakeTransport:
+        def __init__(self, config: object) -> None:
+            pass
+
+        async def local_public_key(self) -> str:
+            return "peer-1"
+
+        async def topology(self) -> dict[str, object]:
+            return {}
+
+    class FakeRuntime:
+        def __init__(self, **kwargs: object) -> None:
+            self.event_sink = kwargs["event_sink"]
+
+        async def run_to_completion(self, **kwargs: object) -> NodeRunResult:
+            captured["formation"] = kwargs["formation"]
+            # A resumed node commits only the rounds left after its restart.
+            result = NodeRunResult(
+                formation=FormationResult(
+                    manifest=manifest,
+                    manifest_hash="a" * 64,
+                    checkpoint_path=tmp_path / "initial.safetensors",
+                ),
+                commits=(),
+            )
+            hook = cast(
+                Callable[[NodeRunResult], Awaitable[None]], kwargs["completion_hook"]
+            )
+            await hook(result)
+            return result
+
+    class FakePreparedTraining:
+        tensor_schema = None
+
+        def validate_draft(self, draft: DraftRunSpec) -> None:
+            pass
+
+    monkeypatch.setattr(node_module, "AXLTransport", FakeTransport)
+    monkeypatch.setattr(node_module, "NodeRuntime", FakeRuntime)
+    def prepare_task(**kwargs: object) -> FakePreparedTraining:
+        return FakePreparedTraining()
+
+    monkeypatch.setattr(node_module, "prepare_task", prepare_task)
+    node = Node(_participant_config(tmp_path))
+
+    result = asyncio.run(
+        node.run(cast(TrainingTask, object()), data=cast(LocalData, object()))
+    )
+
+    assert captured["formation"] == ResumeFormation(timeout_seconds=42)
+    assert result.committed_rounds == manifest.round_count
+    records = [
+        json.loads(line)
+        for line in event_log_path(tmp_path / "run").read_text().splitlines()
+    ]
+    complete = [record for record in records if record["event"] == "node_complete"]
+    assert [record["committed_rounds"] for record in complete] == [
+        manifest.round_count
+    ]
+
+
+@pytest.mark.parametrize(
+    ("stored", "message"),
+    [("complete", "already complete"), ("other plan", "different plan")],
+)
+def test_node_refuses_a_run_it_cannot_resume_before_contacting_axl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str, message: str
+) -> None:
+    from dromeus.persistence.run_store import RunStore
+    from dromeus.runtime import PreparedTraining
+
+    draft = _installed_plan(tmp_path)
+    store = RunStore(tmp_path / "run" / "run-store")
+    if stored == "other plan":
+        store.initialize(sealed_for(draft.model_copy(update={"run_id": "other"})))
+    else:
+        store.initialize(sealed_for(draft))
+        store.record_terminal("complete")
+
+    class UnreachableTransport:
+        def __init__(self, config: object) -> None:
+            raise AssertionError("AXL contacted for a run that cannot resume")
+
+    def prepare_training(draft: DraftRunSpec) -> PreparedTraining:
+        raise AssertionError("training prepared for a run that cannot resume")
+
+    monkeypatch.setattr(node_module, "AXLTransport", UnreachableTransport)
+
+    with pytest.raises(ConfigError, match=message):
+        asyncio.run(
+            node_module.run_node(
+                _participant_config(tmp_path), prepare_training=prepare_training
+            )
+        )

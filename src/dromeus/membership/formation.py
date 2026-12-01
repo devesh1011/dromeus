@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import time
 from dataclasses import dataclass
@@ -32,11 +33,13 @@ from dromeus.manifests.models import (
 from dromeus.protocol.codec import decode_message, encode_message
 from dromeus.protocol.models import (
     Envelope,
+    Incarnation,
     JoinAccepted,
     JoinRequest,
     MessageId,
     MessageType,
     ReadyMessage,
+    ResumeMessage,
     StartMessage,
 )
 from dromeus.telemetry.events import EventSink, emit_event
@@ -182,6 +185,8 @@ class FormationProtocol:
         # A participant's own key, initiator and manifest hash, to re-acknowledge
         # a START the initiator resends after this node has left formation.
         self._started: tuple[PublicKey, PublicKey, Sha256] | None = None
+        # This node's RESUME report, to answer members that resume after it.
+        self._resume_report: ResumeMessage | None = None
 
     @property
     def services(self) -> FormationServices:
@@ -489,13 +494,145 @@ class FormationProtocol:
         self._formation_complete = True
         return result
 
+    async def resume(
+        self,
+        *,
+        manifest: SealedManifest,
+        checkpoint_path: Path,
+        incarnation: Incarnation,
+        report: ResumeMessage,
+        timeout_seconds: float,
+    ) -> tuple[FormationResult, dict[PublicKey, ResumeMessage]]:
+        """Rejoin a sealed group after a restart; return every member's report.
+
+        Sends RESUME to each member until that member's RESUME arrives, and
+        answers each RESUME that asks for a reply. Fails after
+        ``timeout_seconds`` naming the members that never answered.
+        """
+        local_key = await self._transport.local_public_key()
+        members = {participant.public_key for participant in manifest.participants}
+        if local_key not in members:
+            raise FormationError("local node is not a member of the stored run")
+        manifest_hash = canonical_hash(manifest)
+        emit_event(
+            "resume_started",
+            run_id=manifest.run_id,
+            peer_id=local_key,
+            manifest_hash=manifest_hash,
+            incarnation=incarnation,
+            sink=self._event_sink,
+        )
+        # Round messages from members that resume first may arrive meanwhile.
+        self._receiver.set_current_round(report.confirmed_round + 1)
+        self._receiver.configure_sealed_run(
+            participant_keys=frozenset(members), manifest_hash=manifest_hash
+        )
+        await self._create_transfer_manager(
+            local_key, manifest, manifest_hash, incarnation=incarnation
+        )
+        self._resume_report = report
+        peers = members - {local_key}
+        reports: dict[PublicKey, ResumeMessage] = {}
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            missing = peers - reports.keys()
+            if not missing:
+                break
+            await self._send_resume(missing, wants_reply=True)
+            await self._collect_resume_reports(reports, peers, until=deadline)
+            if time.monotonic() >= deadline and peers - reports.keys():
+                absent = ", ".join(sorted(key[:8] for key in peers - reports.keys()))
+                self._fail_formation(
+                    f"resume: {len(peers - reports.keys())} of {len(peers)} other "
+                    f"member(s) did not restart within {timeout_seconds:g} s: {absent}"
+                )
+        emit_event(
+            "formation_completed",
+            run_id=manifest.run_id,
+            peer_id=local_key,
+            manifest_hash=manifest_hash,
+            sink=self._event_sink,
+        )
+        self._formation_complete = True
+        result = FormationResult(
+            manifest=manifest,
+            manifest_hash=manifest_hash,
+            checkpoint_path=checkpoint_path,
+        )
+        return result, reports
+
+    async def _collect_resume_reports(
+        self,
+        reports: dict[PublicKey, ResumeMessage],
+        peers: set[PublicKey],
+        *,
+        until: float,
+    ) -> None:
+        """Record RESUME reports until all arrived, a resend is due or time is up."""
+        interval_end = min(
+            until, time.monotonic() + self._transport_limits.retry_timeout_seconds
+        )
+        while (
+            peers - reports.keys()
+            and (remaining := interval_end - time.monotonic()) > 0
+        ):
+            try:
+                envelope = await self._receiver.receive(
+                    MessageChannel.CONTROL, timeout_seconds=remaining
+                )
+            except TimeoutError:
+                return
+            # Anything else, such as RUN_FAILED from the stopped run, is stale.
+            if envelope.message_type is MessageType.RESUME:
+                reports[envelope.sender_public_key] = await self._answer_resume(
+                    envelope
+                )
+
+    async def _answer_resume(self, envelope: Envelope) -> ResumeMessage:
+        message = decode_message(
+            envelope.payload,
+            ResumeMessage,
+            max_bytes=self._transport_limits.max_payload_bytes,
+        )
+        if message.wants_reply:
+            await self._send_resume({envelope.sender_public_key}, wants_reply=False)
+        return message
+
+    async def _send_resume(self, peers: set[PublicKey], *, wants_reply: bool) -> None:
+        """Best effort: a member whose bridge is not up yet is asked again later."""
+        sender = self._sealed_sender
+        report = self._resume_report
+        assert sender is not None and report is not None
+        payload = encode_message(report.model_copy(update={"wants_reply": wants_reply}))
+        prefix = f"resume-{sender.local_public_key[:8]}"
+        await asyncio.gather(
+            *(
+                sender.send(
+                    peer,
+                    message_type=MessageType.RESUME,
+                    message_id=self._message_id(prefix),
+                    payload=payload,
+                    priority=Priority.CONTROL,
+                )
+                for peer in sorted(peers)
+            ),
+            return_exceptions=True,
+        )
+
     async def answer_late_control(self, envelope: Envelope) -> None:
         """Answer a formation message that arrives after formation completed.
 
         The initiator resends START until every participant acknowledges it. A
         participant whose acknowledgement was lost has already started training,
-        so the runtime hands such a START back here to acknowledge it again.
+        so the runtime hands such a START back here to acknowledge it again. A
+        member that resumes later than this node gets its RESUME answered.
         """
+        if (
+            self._resume_report is not None
+            and envelope.message_type is MessageType.RESUME
+        ):
+            await self._answer_resume(envelope)
+            return
         if (
             self._started is None
             or envelope.message_type is not MessageType.START
@@ -621,6 +758,8 @@ class FormationProtocol:
         local_public_key: PublicKey,
         manifest: SealedManifest,
         manifest_hash: Sha256,
+        *,
+        incarnation: Incarnation = 0,
     ) -> TransferManager:
         sender = EnvelopeSender(
             scheduler=self._scheduler,
@@ -629,6 +768,7 @@ class FormationProtocol:
             manifest_hash=manifest_hash,
             algorithm_id=manifest.algorithm_id,
             transport_limits=manifest.transport,
+            incarnation=incarnation,
         )
         manager = TransferManager(
             sender=sender,

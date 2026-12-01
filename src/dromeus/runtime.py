@@ -20,7 +20,7 @@ from dromeus.algorithms.codec import (
     IdentityCodec,
 )
 from dromeus.algorithms.noloco import NoLoCoAlgorithm
-from dromeus.errors import RunError
+from dromeus.errors import ConfigError, RunError
 from dromeus.gossip.axl import (
     AXLFailureBroadcaster,
     AXLPairTransport,
@@ -33,7 +33,7 @@ from dromeus.gossip.interfaces import (
     RunFailure,
 )
 from dromeus.gossip.peer_scheduler import PeerScheduler
-from dromeus.manifests.canonical import validate_sealed_expectation
+from dromeus.manifests.canonical import canonical_hash, validate_sealed_expectation
 from dromeus.manifests.models import (
     NOLOCO_ALGORITHM_ID,
     ApplicationTaskContract,
@@ -46,8 +46,9 @@ from dromeus.manifests.models import (
     TensorSchema,
 )
 from dromeus.membership.formation import FormationProtocol, FormationResult
+from dromeus.persistence.archive import ArchiveState
 from dromeus.persistence.run_store import RunStore
-from dromeus.protocol.models import MessageType
+from dromeus.protocol.models import MessageType, ResumeMessage
 from dromeus.telemetry.consensus import (
     ConsensusObservation,
     LiveConsensusTelemetry,
@@ -178,7 +179,23 @@ class ParticipantFormation:
     invitation: Invitation
 
 
-FormationRequest: TypeAlias = InitiatorFormation | ParticipantFormation
+@dataclass(frozen=True, slots=True)
+class ResumeFormation:
+    """Resume the unfinished run in the node's run store after a restart.
+
+    ``timeout_seconds`` bounds the wait for every other member to restart.
+    """
+
+    timeout_seconds: float
+
+    def __post_init__(self) -> None:
+        if self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+
+
+FormationRequest: TypeAlias = (
+    InitiatorFormation | ParticipantFormation | ResumeFormation
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,6 +295,56 @@ def build_algorithm(
     )
 
 
+def _keeps_prepared_round(
+    manifest: SealedManifest,
+    local_key: str,
+    round_id: int,
+    reports: dict[str, ResumeMessage],
+) -> bool:
+    """Whether a prepared round stays: solo, or its peer prepared or confirmed it.
+
+    A peer confirms round r only after this node's prepare for r was durable,
+    so a peer that has neither cannot have moved past r and will redo it.
+    """
+    pairing = PeerScheduler(
+        manifest.participants, seed=manifest.peer_scheduler_seed
+    ).schedule(round_id)
+    peer = pairing.peer_for(local_key)
+    if peer is None:
+        return True
+    report = reports[peer]
+    return report.confirmed_round >= round_id or report.prepared_round == round_id
+
+
+def stored_run_to_resume(
+    run_store: RunStore, draft: DraftRunSpec
+) -> SealedManifest | None:
+    """Return the unfinished run of this plan in ``run_store``, or None if empty.
+
+    Raises ``ConfigError`` when the store holds a run that cannot be resumed:
+    another plan's run, a completed run, or a private run.
+    """
+    if not run_store.exists():
+        return None
+    manifest = run_store.load_manifest()
+    holds = f"{run_store.root} holds run {manifest.run_id}"
+    if manifest.draft_hash != canonical_hash(draft):
+        raise ConfigError(
+            f"{holds} of a different plan; use a new output_dir or run_id"
+        )
+    terminal = run_store.load_state().terminal
+    if terminal is not None and terminal.result == "complete":
+        raise ConfigError(
+            f"{holds}, which is already complete; use a new output_dir to train again"
+        )
+    if manifest.privacy is not None:
+        raise ConfigError(
+            f"{holds}, a private run, which cannot be resumed; "
+            "start a new run with a new run_id and output_dir"
+        )
+    return manifest
+
+
 class NodeRuntime:
     """Own formation and post-formation training lifecycle."""
 
@@ -344,6 +411,8 @@ class NodeRuntime:
         self._control_task: asyncio.Task[None] | None = None
         self._remote_failure: PeerRunFailureError | None = None
         self._terminal_lock = asyncio.Lock()
+        # Run-store state a resume continues from, after the in-doubt round.
+        self._resumed: ArchiveState | None = None
 
     @property
     def event_sink(self) -> EventSink | None:
@@ -416,6 +485,8 @@ class NodeRuntime:
                     tensor_schema=formation.tensor_schema,
                     enrollment_expires_at=formation.enrollment_expires_at,
                 )
+            elif isinstance(formation, ResumeFormation):
+                result = await self.resume(timeout_seconds=formation.timeout_seconds)
             else:
                 result = await self.join(invitation=formation.invitation)
 
@@ -455,7 +526,7 @@ class NodeRuntime:
                     )
                 self._state = NodeState.FAILED
                 try:
-                    await asyncio.to_thread(run_store.initialize, self._result.manifest)
+                    await asyncio.to_thread(self._initialize_run_store, run_store)
                     await asyncio.to_thread(
                         run_store.record_terminal,
                         "failed",
@@ -538,6 +609,57 @@ class NodeRuntime:
             raise
         return self._ready(result)
 
+    async def resume(self, *, timeout_seconds: float) -> FormationResult:
+        """Rejoin the stored run's group and settle its in-doubt round.
+
+        Every member must restart. A round this node prepared but did not
+        confirm is kept when its peer confirmed or prepared it too, and redone
+        otherwise; the peer of a kept round cannot be redoing it.
+        """
+        run_store, _ = self._failure_dependencies()
+        manifest = await asyncio.to_thread(stored_run_to_resume, run_store, self._draft)
+        if manifest is None:
+            raise NodeRuntimeError(f"{run_store.root} holds no run to resume")
+        checkpoint_path = await asyncio.to_thread(
+            run_store.initial_checkpoint, manifest.initial_checkpoint_hash
+        )
+        state = await asyncio.to_thread(run_store.reopen)
+        prepared = state.prepared_commit
+        report = ResumeMessage(
+            confirmed_round=state.committed_round,
+            prepared_round=None if prepared is None else prepared.round_id,
+        )
+        await self._start_formation()
+        try:
+            result, reports = await self._formation.resume(
+                manifest=manifest,
+                checkpoint_path=checkpoint_path,
+                incarnation=state.incarnation,
+                report=report,
+                timeout_seconds=timeout_seconds,
+            )
+            local_key = await self._transport.local_public_key()
+            keep = prepared is not None and _keeps_prepared_round(
+                manifest, local_key, prepared.round_id, reports
+            )
+            settled = await asyncio.to_thread(run_store.settle_prepared, keep=keep)
+        except BaseException:
+            await self._fail()
+            raise
+        self._resumed = settled
+        emit_event(
+            "run_resumed",
+            run_id=manifest.run_id,
+            manifest_hash=result.manifest_hash,
+            node_id=local_key,
+            incarnation=settled.incarnation,
+            round_id=settled.committed_round + 1,
+            prepared_round=report.prepared_round,
+            prepared_kept=keep,
+            sink=self._event_sink,
+        )
+        return self._ready(result)
+
     async def run(self) -> tuple[RoundCommit, ...]:
         """Load formed checkpoint, run gossip rounds, and persist terminal state."""
         async with self._terminal_lock:
@@ -551,14 +673,30 @@ class NodeRuntime:
         assert run_task is not None
         self._run_task = run_task
         initialized = False
+        resumed = self._resumed
+        start_round = 0 if resumed is None else resumed.committed_round + 1
         try:
+            if resumed is not None and (
+                self._failure is None
+                or self._training.run_store.root.resolve()
+                != self._failure.run_store.root.resolve()
+            ):
+                raise NodeRuntimeError("training must use the run store being resumed")
             await asyncio.to_thread(
-                self._training.run_store.initialize, self._result.manifest
+                self._initialize_run_store, self._training.run_store
             )
             initialized = True
             await asyncio.to_thread(
                 self._training.load_checkpoint, self._result.checkpoint_path
             )
+            if resumed is not None:
+                committed = await asyncio.to_thread(
+                    self._training.run_store.load_committed_tensors
+                )
+                if committed is not None:
+                    await asyncio.to_thread(
+                        self._training.algorithm.load_checkpoint_tensors, committed
+                    )
             local_key = await self._transport.local_public_key()
             self._local_public_key = local_key
             self._training.algorithm.configure_bundle_codec(
@@ -578,6 +716,10 @@ class NodeRuntime:
             )
             formed_result = self._result
             assert formed_result is not None
+            if resumed is not None:
+                # Release messages held for the round this node resumes at.
+                services.receiver.set_current_round(start_round)
+                await services.receiver.advance_round(start_round)
 
             async def receive_consensus_sketch(
                 timeout_seconds: float,
@@ -660,6 +802,7 @@ class NodeRuntime:
                 consensus_publisher=self._consensus_telemetry,
                 evaluation_interval=self._training.evaluation_interval,
                 metrics_publisher=self._training.metrics_publisher,
+                start_round=start_round,
             )
             await self._start_metrics()
             await self._consensus_telemetry.start()
@@ -673,7 +816,7 @@ class NodeRuntime:
                     asyncio.to_thread(
                         self._training.run_store.record_terminal,
                         "complete",
-                        {"committed_rounds": len(commits)},
+                        {"committed_rounds": self._result.manifest.round_count},
                     )
                 )
                 try:
@@ -774,6 +917,20 @@ class NodeRuntime:
             return self._failure.run_store, self._failure.artifact_root
         raise NodeRuntimeError("failure persistence is not configured")
 
+    def _initialize_run_store(self, run_store: RunStore) -> None:
+        """Record the formed manifest and keep the initial checkpoint.
+
+        A public run keeps the checkpoint so a resume, even one before round 0
+        committed, can load it; private runs are never resumed.
+        """
+        assert self._result is not None
+        manifest = self._result.manifest
+        run_store.initialize(manifest)
+        if manifest.privacy is None:
+            run_store.retain_initial_checkpoint(
+                self._result.checkpoint_path, manifest.initial_checkpoint_hash
+            )
+
     async def _monitor_run_failures(self) -> None:
         services = self._formation.services
         while self._state in {NodeState.READY, NodeState.RUNNING}:
@@ -810,7 +967,7 @@ class NodeRuntime:
                 try:
                     run_store, _ = self._failure_dependencies()
                     assert self._result is not None
-                    await asyncio.to_thread(run_store.initialize, self._result.manifest)
+                    await asyncio.to_thread(self._initialize_run_store, run_store)
                     await asyncio.to_thread(
                         run_store.record_terminal,
                         "failed",

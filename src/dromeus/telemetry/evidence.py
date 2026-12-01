@@ -271,7 +271,13 @@ _EVIDENCE_EVENTS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class EvidenceLog:
-    """One strictly decoded node evidence stream from a mixed JSONL log."""
+    """One strictly decoded node evidence stream from a mixed JSONL log.
+
+    A node restarted to resume its run appends to the same log, and a
+    `run_resumed` line starts a new segment: detector transition IDs restart
+    at 1, and a redone round is recorded again. Uniqueness and order are
+    checked within each segment.
+    """
 
     path: Path
     run_id: str
@@ -292,6 +298,7 @@ class EvidenceLog:
         except OSError as error:
             raise EvidenceError(f"evidence log is unreadable: {path}") from error
         records: list[EvidenceRecord] = []
+        segments: list[list[EvidenceRecord]] = [[]]
         for line_number, line in enumerate(lines, start=1):
             try:
                 value = _json_object(line)
@@ -300,6 +307,9 @@ class EvidenceLog:
                     f"invalid JSONL record at {path}:{line_number}"
                 ) from error
             event = value.get("event")
+            if event == "run_resumed":
+                segments.append([])
+                continue
             if "evidence_version" not in value and event not in _EVIDENCE_EVENTS:
                 continue
             try:
@@ -313,13 +323,9 @@ class EvidenceLog:
             if record.manifest_hash != manifest_hash:
                 raise EvidenceError(f"evidence manifest hash mismatch in {path}")
             records.append(record)
-        transition_ids = [
-            r.transition_id for r in records if isinstance(r, DivergenceStatusEvidence)
-        ]
-        if len(transition_ids) != len(set(transition_ids)) or transition_ids != sorted(
-            transition_ids
-        ):
-            raise EvidenceError("duplicate or unordered detector transition IDs")
+            segments[-1].append(record)
+        for segment in segments:
+            _check_segment(segment, path)
         policy_ids = {
             (r.policy_hash, r.threshold_set_id)
             for r in records
@@ -330,18 +336,6 @@ class EvidenceLog:
         node_ids = {record.node_id for record in records}
         if len(node_ids) > 1:
             raise EvidenceError(f"evidence node id mismatch in {path}")
-        for record_type in (
-            RoundMetricsEvidence,
-            ConsensusObservationEvidence,
-            NodeConsensusDistanceEvidence,
-            ConsensusSketchSentEvidence,
-            RunFailedEvidence,
-        ):
-            rounds = [
-                record.round_id for record in records if isinstance(record, record_type)
-            ]
-            if len(rounds) != len(set(rounds)):
-                raise EvidenceError(f"duplicate evidence round in {path}")
         return cls(
             path=path,
             run_id=run_id,
@@ -349,6 +343,29 @@ class EvidenceLog:
             node_id=next(iter(node_ids), None),
             records=tuple(records),
         )
+
+
+def _check_segment(records: list[EvidenceRecord], path: Path) -> None:
+    """Check one process's records: transitions in order, one record per round."""
+    transition_ids = [
+        r.transition_id for r in records if isinstance(r, DivergenceStatusEvidence)
+    ]
+    if len(transition_ids) != len(set(transition_ids)) or transition_ids != sorted(
+        transition_ids
+    ):
+        raise EvidenceError("duplicate or unordered detector transition IDs")
+    for record_type in (
+        RoundMetricsEvidence,
+        ConsensusObservationEvidence,
+        NodeConsensusDistanceEvidence,
+        ConsensusSketchSentEvidence,
+        RunFailedEvidence,
+    ):
+        rounds = [
+            record.round_id for record in records if isinstance(record, record_type)
+        ]
+        if len(rounds) != len(set(rounds)):
+            raise EvidenceError(f"duplicate evidence round in {path}")
 
 
 def evidence_record(record: EvidenceRecord) -> dict[str, object]:

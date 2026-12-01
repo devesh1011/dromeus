@@ -7,7 +7,7 @@ import numpy as np
 from safetensors.numpy import save_file  # pyright: ignore[reportUnknownVariableType]
 
 from dromeus.manifests.canonical import canonical_hash
-from dromeus.manifests.models import DraftRunSpec
+from dromeus.manifests.models import DraftRunSpec, SealedManifest
 
 
 def manifest_data() -> dict[str, Any]:
@@ -90,6 +90,21 @@ def manifest_data() -> dict[str, Any]:
     del draft_data["tensor_schema"]
     data["draft_hash"] = canonical_hash(DraftRunSpec.model_validate(draft_data))
     return data
+
+
+def sealed_for(draft: DraftRunSpec) -> SealedManifest:
+    """The manifest a group of `peer-<i>` keys seals from `draft`."""
+    values = draft.model_dump(mode="python")
+    values.update(
+        draft_hash=canonical_hash(draft),
+        participants=[
+            {"public_key": f"peer-{index}", "node_index": index}
+            for index in range(draft.expected_participant_count)
+        ],
+        initial_checkpoint_hash=manifest_data()["initial_checkpoint_hash"],
+        tensor_schema=manifest_data()["tensor_schema"],
+    )
+    return SealedManifest.model_validate(values)
 
 
 def write_checkpoint(path: Path, *, shape: tuple[int, ...] = (2, 2)) -> None:

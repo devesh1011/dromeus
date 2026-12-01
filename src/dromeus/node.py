@@ -39,13 +39,16 @@ from dromeus.membership.formation import FormationResult, create_invitation
 from dromeus.persistence.files import atomic_write_bytes
 from dromeus.runtime import (
     FailureConfig,
+    FormationRequest,
     InitiatorFormation,
     NodeRunResult,
     NodeRuntime,
     ParticipantFormation,
+    ResumeFormation,
     TrainingConfig,
     WorkloadFactory,
     private_preparation_for_node,
+    stored_run_to_resume,
 )
 from dromeus.telemetry.events import (
     EventSink,
@@ -144,6 +147,12 @@ class Node:
 
         Before contacting AXL, checks the plan against this task and against
         the installed Dromeus and PyTorch versions.
+
+        If output_dir holds an unfinished run of this plan, the node resumes it
+        from its last committed round instead of forming a new group; every
+        member must be restarted, and each waits up to
+        invitation_timeout_seconds for the others. A completed run, another
+        plan's run or a private run in output_dir raises `ConfigError`.
         """
         result = await run_node(
             self._config,
@@ -154,7 +163,7 @@ class Node:
         return RunResult(
             run_id=result.formation.manifest.run_id,
             manifest_hash=result.formation.manifest_hash,
-            committed_rounds=len(result.commits),
+            committed_rounds=result.formation.manifest.round_count,
         )
 
 
@@ -193,13 +202,17 @@ async def _run_node(
         config,
     )
     check_environment(draft)
+    failure = FailureConfig.for_output_dir(config.output_dir)
+    resuming = (
+        await asyncio.to_thread(stored_run_to_resume, failure.run_store, draft)
+        is not None
+    )
     prepared_training = await asyncio.to_thread(prepare_training, draft)
     prepared_training.validate_draft(draft)
     private_trainer = private_preparation_for_node(draft, prepared_training)
     local_tensor_schema = prepared_training.tensor_schema
     transport = AXLTransport(AXLBridgeConfig(base_url=config.axl_bridge_url))
     local_key = await transport.local_public_key()
-    failure = FailureConfig.for_output_dir(config.output_dir)
     runtime = NodeRuntime(
         transport=transport,
         draft=draft,
@@ -213,7 +226,10 @@ async def _run_node(
     )
     event_sink = runtime.event_sink or event_sink
 
-    if config.role is NodeRole.INITIATOR:
+    formation: FormationRequest
+    if resuming:
+        formation = ResumeFormation(timeout_seconds=config.invitation_timeout_seconds)
+    elif config.role is NodeRole.INITIATOR:
         checkpoint = await asyncio.to_thread(
             prepared_training.create_initial_checkpoint,
             config.output_dir / "initial.safetensors",
@@ -295,7 +311,7 @@ async def _run_node(
             manifest_hash=result.formation.manifest_hash,
             node_id=local_key,
             sink=event_sink,
-            committed_rounds=len(result.commits),
+            committed_rounds=result.formation.manifest.round_count,
         )
 
     return await runtime.run_to_completion(

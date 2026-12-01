@@ -58,9 +58,12 @@ class GossipEngine:
         evaluation_callback: EvaluationCallback | None = None,
         metrics_publisher: MetricsPublisher | None = None,
         redact_failures: bool = False,
+        start_round: RoundId = 0,
     ) -> None:
         if round_count <= 0:
             raise ValueError("round_count must be positive")
+        if not 0 <= start_round <= round_count:
+            raise ValueError("start_round must be within the run")
         if timeout_seconds is not None and timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be positive")
         if timeout_seconds is not None and transport_limits is not None:
@@ -95,7 +98,8 @@ class GossipEngine:
         self._evaluation_interval = evaluation_interval
         self._evaluation_callback = evaluation_callback
         self._metrics_publisher = metrics_publisher
-        self._current_round = 0
+        # A resumed run starts after its last committed round.
+        self._current_round = start_round
         self._commits: list[RoundCommit] = []
         self._failure: RunFailure | None = None
 
@@ -112,7 +116,7 @@ class GossipEngine:
         return self._failure
 
     async def run(self) -> tuple[RoundCommit, ...]:
-        """Train and commit every manifest round in order."""
+        """Train and commit every remaining manifest round in order."""
         while self._current_round < self._round_count:
             await self.run_round(self._current_round)
         return self.commits

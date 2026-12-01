@@ -11,6 +11,7 @@ from dromeus.telemetry.evidence import (
     ConsensusSketchSentEvidence,
     EvidenceError,
     EvidenceLog,
+    EvidenceRecord,
     RoundMetricsEvidence,
     append_evidence,
     decode_evidence,
@@ -172,6 +173,55 @@ def test_evidence_log_rejects_duplicate_round_identity(tmp_path: Path) -> None:
             run_id="run-1",
             manifest_hash="a" * 64,
         )
+
+
+def _transition(transition_id: int) -> EvidenceRecord:
+    from dromeus.telemetry.evidence import DivergenceStatusEvidence
+
+    return DivergenceStatusEvidence(
+        run_id="run-1",
+        manifest_hash="a" * 64,
+        node_id="peer-0",
+        policy_hash="b" * 64,
+        threshold_set_id="test-v1",
+        transition_id=transition_id,
+        previous_state="warming_up",
+        state="insufficient_data",
+        warning_active=False,
+        scale_warning=False,
+        reason="collecting_window",
+        source_round=3,
+        detection_round=3,
+        window_start=0,
+        window_end=3,
+        window_count=4,
+        expected_participants=4,
+        observed_participants=4,
+        age_rounds=0,
+        missing_rounds=0,
+        measurement_channel="normalized",
+        normalized_rms=0.8,
+        absolute_rms_spread=0.8,
+        mean_sketch_norm=1,
+    )
+
+
+def test_evidence_log_checks_each_resumed_process_separately(tmp_path: Path) -> None:
+    """After a resume the detector restarts its IDs and a round may be redone."""
+    path = tmp_path / "node.jsonl"
+    sink = JsonlEventSink(path)
+    for _ in range(2):
+        assert append_evidence(sink, _round_metrics())
+        assert append_evidence(sink, _transition(1))
+        emit_event("run_resumed", run_id="run-1", round_id=3, sink=sink)
+
+    log = EvidenceLog.open(path, run_id="run-1", manifest_hash="a" * 64)
+
+    assert len(log.records) == 4
+    assert append_evidence(sink, _transition(2))
+    assert append_evidence(sink, _transition(1))
+    with pytest.raises(EvidenceError, match="unordered detector transition"):
+        EvidenceLog.open(path, run_id="run-1", manifest_hash="a" * 64)
 
 
 def test_best_effort_evidence_write_contains_sink_failure() -> None:
