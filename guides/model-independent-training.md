@@ -7,26 +7,26 @@ batches, losses, model checks, token data and trust.
 
 | Field | Meaning |
 | --- | --- |
-| `model_factory` | Builds the model. Must create only public initial state. |
-| `batch_adapter` | A `TensorBatchAdapter` describing one batch's structure |
-| `loss_per_record` | `(model, batch) -> Tensor[B]`, one differentiable loss per record |
-| `model_definition`, `task_definition`, `loss_definition` | Text every node shares; hashed into the draft |
-| `implementation_hash` | SHA-256 of the task code, usually `dromeus.code_hash(...)` |
+| `model_init` | Builds the model. Must create only public initial state. |
+| `example_batch` | A public or synthetic batch of at least two examples; its structure, dtypes and shapes describe every batch |
+| `per_example_loss` | `(model, batch) -> Tensor[B]`, one differentiable loss per example |
 | `optimizer` | `Optimizer.sgd/adam/adamw(...)` or an `OptimizerRegistration` |
-| `batch_size` | Records per logical batch (the expected size under Poisson sampling) |
-| `record_unit` | What one record is, for example `"example"` or `"fixed_token_sequence"` |
-| `schedule` | `"constant"` or `"linear_decay"` learning rate |
+| `batch_size` | Examples per training batch (the expected size under Poisson sampling) |
+| `collate_fn` | Optional; turns sampled examples into a batch (default: stack tensors) |
+| `privacy_unit` | What one example is for privacy, for example `"example"` or `"fixed_token_sequence"` |
+| `lr_schedule` | `"constant"` or `"linear_decay"` learning rate |
 | `initialization` | `"public_untrained"` or `"public_pretrained"` |
-| `public_evaluate` | Optional `(model) -> {name: value}` on public data only |
+| `compute_metrics` | Optional `(model) -> {name: value}` on public data only |
+| `description` | Optional text for people; part of the fingerprint, so nodes must agree |
+| `code` | Optional extra modules or files the task depends on, added to the fingerprint |
 
 ## Batches
 
-`TensorBatchAdapter(example, definition)` accepts dictionaries, tuples and lists of
-dense tensors with records on axis 0, including integer token IDs and boolean
-masks. Shapes after the record axis are fixed; pad sequences to a declared public
-length. `example` is a public or synthetic batch of at least two records; it
-describes the structure without touching any node's records. Collation must keep
-each record intact and must not compute statistics across records. Constants that
+`example_batch` may be a dictionary, tuple or list of dense tensors with examples
+on axis 0, including integer token IDs and boolean masks. Shapes after the example
+axis are fixed; pad sequences to a declared public length. It describes the
+structure without touching any node's data. A custom `collate_fn` must keep each
+example intact and must not compute statistics across examples. Constants that
 aren't per record belong in the model or task code, not in the batch.
 
 ## Losses
@@ -45,7 +45,7 @@ need composition.
 
 ## Model checks
 
-Before any record is read, Dromeus checks the model on the public `example` batch:
+Before any record is read, Dromeus checks the model on the public `example_batch`:
 
 - Supported: custom containers of compatible operations, shared (tied) parameters,
   declared frozen parameters and immutable public buffers.
@@ -63,7 +63,7 @@ independent per-record autograd. This is evidence for that profile, not a proof
 that arbitrary Python has no data-dependent side effects.
 
 An empty Poisson draw still performs one noise-only update. Physical microbatches
-(`LocalData.physical_batch_size`) do not add accounting steps.
+(`LocalData.micro_batch_size`) do not add accounting steps.
 
 ## Checkpoints and exports
 
@@ -74,7 +74,11 @@ private runs cannot resume after a crash.
 
 ## Trust and identity
 
-Implementation hashes and shared definitions show that peers agree; they do not
+The fingerprint covers source files, not run-time values: settings read from
+environment variables or config files, or captured in a closure, are not part
+of it. Keep such values identical on every node, or put them in the code.
+
+The task fingerprint shows that peers run identical files; it does not
 attest code remotely or sandbox a malicious local process. Install and inspect the
 task code and its dependencies on every node. Dromeus never imports code named by
 a peer's draft. Public initialization, public evaluation and no extra releases of

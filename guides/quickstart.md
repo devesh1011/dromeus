@@ -25,7 +25,7 @@ Run the remaining steps from the `dromeus` directory, in one terminal.
 source .venv/bin/activate
 python examples/quickstart/make_data.py runs/quickstart
 dromeus draft runs/quickstart/draft.yaml --task examples.custom_training:task \
-  --run-id quickstart --participants 4 --rounds 20 --local-steps 10
+  --run-id quickstart --num-nodes 4 --num-rounds 20 --steps-per-round 10
 ```
 
 Each node gets its own records (`data-0.npz` ... `data-3.npz`). The draft is the

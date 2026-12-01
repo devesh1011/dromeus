@@ -49,7 +49,7 @@ map to the draft like this:
 | `make_draft` argument | Draft field | Notes |
 | --- | --- | --- |
 | `run_id` | `run_id` | Use a new ID for every run |
-| `participants` | `expected_participant_count` | Even, 4 to 16 |
+| `participants` | `expected_participant_count` | 4 to 16; with an odd count, one node sits out each round in turn |
 | `rounds` | `round_count` | |
 | `local_steps` | `local_steps`, `algorithm_config.inner_steps` | Optimizer steps per round |
 | `axl_version` | `environment.axl_version` | The AXL build the group pins; defaults to the bundled AXL commit |
@@ -60,7 +60,8 @@ map to the draft like this:
 | `seed` | `peer_scheduler_seed`, `consensus_sketch.seed` | Peer schedule order |
 
 The `training` block records the task's optimizer, batch size, sampling and the
-hashes of its definitions and code. `environment` records the Dromeus and PyTorch
+task fingerprint: hashes of the model and loss source, the task's code files,
+the batch structure and the description. `environment` records the Dromeus and PyTorch
 versions of the machine that wrote the draft; every node must install the same
 versions, and a node refuses a draft written for different ones. PyTorch is
 matched by release, so `2.13.0` on macOS, `2.13.0+cpu` on Linux and `2.13.0+cu130`

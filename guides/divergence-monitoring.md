@@ -46,9 +46,9 @@ dromeus.make_draft(
     digit_task(),  # your task for the recorded digit recipe
     "digits-with-warnings.yaml",
     run_id="digits-with-warnings-2026-11",
-    participants=4,
-    rounds=75,
-    local_steps=10,
+    num_nodes=4,
+    num_rounds=75,
+    steps_per_round=10,
     divergence=policy,
 )
 ```
