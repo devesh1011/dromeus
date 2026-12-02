@@ -9,6 +9,38 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## 0.4.0rc4 (2026-12-01)
+
+### Added
+
+- A run stopped by one node's failure can now finish. Restart every node with
+  the same command (`dromeus run` or `Node.run` with the same `node.yaml`): a
+  node whose `output_dir` holds an unfinished run of the same plan resumes it
+  from its last committed round instead of forming a new group, and loses at
+  most one round. Each node waits up to `invitation_timeout_seconds` for the
+  others to restart. Private runs can't be resumed. See "If a node fails" in
+  the training guide.
+- `dromeus watch` shows a resume and keeps following a node restarted after a
+  failure; its exit code reflects the latest start.
+- `dromeus doctor` has a `resume` check: whether the node starts a new run or
+  resumes one, or why it can't start.
+
+### Changed
+
+- A node whose `output_dir` holds a completed run, a run of another plan or a
+  private run stops with a `ConfigError` (exit code 3) before contacting AXL.
+  Use a new `output_dir` for a new run.
+- `RunResult.committed_rounds` is the run's round count, including rounds
+  committed before a resume.
+
+### Changed (breaking)
+
+- Wire protocol: every message carries the sender's restart count
+  (`sender_incarnation`), and there is a new RESUME message. Nodes on
+  0.4.0rc3 and 0.4.0rc4 can't form a group together; a plan already pins one
+  Dromeus version.
+- Run stores written by 0.4.0rc3 or earlier are refused.
+
 ## 0.4.0rc3 (2026-12-01)
 
 ### Changed (breaking)
