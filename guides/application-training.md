@@ -129,7 +129,9 @@ Before contacting AXL, the node checks the plan against its task and its
 installed Dromeus and PyTorch versions. One node is the `initiator`: it writes an
 invitation file, which you deliver to every participant at its configured
 `invitation_path`. The group forms, trains every round and stops. `run` returns
-when the run completes, or raises a `DromeusError` subclass.
+when the run completes, or raises a `DromeusError` subclass. If a node fails,
+restart every node with the same command to continue (see
+[If a node fails](#if-a-node-fails)).
 
 ## What happens in a round
 
@@ -139,6 +141,47 @@ outer gradient and slow weights with this round's peer, and applies the outer
 momentum and correction. Each committed round is recorded as a `round_metrics`
 evidence record with the training loss and any public evaluation metrics.
 Checkpoints are written under the node's `output_dir`.
+
+## If a node fails
+
+If any node fails (its process is killed, its machine restarts, or it hits an
+error), the run stops on every node: the others notice within a few transport
+retries and stop with a `RunError` (`dromeus run` exits with 5). Each node keeps
+its last committed round in its `output_dir`, so little is lost.
+
+To continue, restart **every** node with the same command and the same
+`node.yaml`:
+
+```bash
+dromeus run --config node.yaml --task my_training:setup
+```
+
+A node whose `output_dir` holds an unfinished run of the same plan resumes that
+run instead of forming a new group, so no invitation is written or read. It
+waits up to `invitation_timeout_seconds` for every other member to restart, then
+continues after its last committed round. A round that was in progress is kept
+if both nodes of its pair had saved it, and trained again otherwise, so each
+node loses at most one round. Nodes may resume a round apart and catch up by
+themselves. `Node.run` then returns as for an uninterrupted run, and
+`committed_rounds` counts every round of the run.
+
+`dromeus watch` shows `resuming run ...: waiting for every member to restart`,
+then `group resumed: continuing from round k`. Before restarting, `dromeus
+doctor` reports under `resume` what the node will do.
+
+- Every member must restart; a group can't yet continue without the failed node.
+  If a member doesn't restart in time, the others stop with a `FormationError`
+  naming it, and you can start them again later.
+- Keep each node's `output_dir`, AXL key and `node.yaml`. The group is fixed by
+  AXL public key, so a node with a new key can't rejoin.
+- Messages still queued in AXL from the stopped run are ignored.
+- A node refuses to start, with a `ConfigError` (exit code 3), when its
+  `output_dir` holds a completed run, a run of another plan, or a private run.
+  To train again, use a new `output_dir`, and a new `run_id` for a new plan.
+- [Private runs](private-training.md#state-and-failures) can't be resumed.
+- After a resume, the [divergence detector](divergence-monitoring.md) starts
+  again from warm-up. Each restart appends to the same event log, so a round
+  trained again appears there twice.
 
 ## Errors
 
@@ -160,8 +203,9 @@ The first four are also `ValueError`; the last two are also `RuntimeError`.
 - Model parameters must be dense float32. Represent a scalar parameter as shape
   `[1]`. Integer buffers stay local and are checkpointed.
 - Every node weighs equally, whatever its number of records.
-- Membership is fixed: if one node fails, the run stops. There is no automatic
-  group restart.
+- Membership is fixed: if one node fails, the run stops until every node is
+  restarted ([If a node fails](#if-a-node-fails)). Nothing restarts nodes for
+  you, and the group can't continue without the failed node.
 - Batches are trees (tuples, lists, string-keyed dicts) of tensors with records on
   axis 0 and fixed trailing shapes. Pad sequences to a declared length.
 

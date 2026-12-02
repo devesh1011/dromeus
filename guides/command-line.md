@@ -60,11 +60,12 @@ Runs these checks and prints one line for each, with a fix for anything not OK:
 | `config` | The node configuration is invalid (no other check runs) |
 | `plan` | The plan can't be read, or names other Dromeus or PyTorch versions |
 | `axl build` | Warning only: the plan pins an AXL build other than the bundled one, or none is bundled. Doctor can't see which build the running bridge is. |
+| `resume` | `output_dir` holds a run this node can't resume: a completed run, another plan's run or a private run. When OK, it says whether the node starts a new run or resumes one, and from which round. |
 | `task` | With `--task`: the plan was made from a different task |
 | `axl bridge` | Nothing answers at `axl_bridge_url` |
 | `node key` | The AXL bridge doesn't report this node's public key |
 | `peers` | No AXL peer link is up |
-| `invitation` | Participants only: the invitation is invalid, for another plan, or expired. Not delivered yet is a warning. |
+| `invitation` | Participants only, and not when resuming: the invitation is invalid, for another plan, or expired. Not delivered yet is a warning. |
 | `clock` | The system clock isn't NTP-synchronized. On Linux this is read from `timedatectl`; elsewhere it's a warning that asks you to confirm NTP is on. |
 
 ## `dromeus run`
@@ -76,6 +77,11 @@ dromeus run --config node.yaml --task my_training:setup
 Prints the run ID, committed rounds and manifest hash when the run completes.
 Progress goes to the node's event log; follow it with `dromeus watch`.
 
+If `output_dir` holds an unfinished run of the same plan, `run` resumes it
+instead of forming a new group. After a node fails, restart every node with the
+same command; see
+[If a node fails](application-training.md#if-a-node-fails).
+
 ## `dromeus watch`
 
 ```bash
@@ -83,11 +89,15 @@ dromeus watch --output-dir runs/regression/node-0
 ```
 
 Prints one line per event as the node writes it: formation, each committed round
-(loss, public evaluation metrics, round time, peer) and each consensus distance.
-It waits for the log to appear and stops when the run completes or fails. If the
-node stops without logging a result (killed, or an error before formation), `watch`
-prints `run failed: the node stopped without logging a result` and exits with 5;
-the node's own output says why. `--once` prints what is logged so far and exits.
+(loss, public evaluation metrics, round time, peer), each consensus distance, and
+a resume. It waits for the log to appear and stops when the run completes, or
+fails and the node exits. If the node stops without logging a result (killed, or
+an error before formation), `watch` prints `run failed: the node stopped without
+logging a result` and exits with 5; the node's own output says why. `--once`
+prints what is logged so far and exits.
+
+A restarted node appends to the same log. `watch` shows the earlier failure, then
+the restart, and its exit code reflects the latest start.
 
 While a node runs it holds a lock on `output_dir/node.lock`, so two nodes can't
 share a `output_dir`: the second stops with an input error.

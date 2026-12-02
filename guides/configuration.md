@@ -18,7 +18,7 @@ plan_path: /path/to/plan.yaml
 axl_bridge_url: http://127.0.0.1:9002 # this machine's AXL bridge, loopback only
 output_dir: runs/regression/node-0    # checkpoints, logs and run state
 invitation_path: runs/regression/invitation.json
-invitation_timeout_seconds: 300       # participants: how long to wait for the invitation
+invitation_timeout_seconds: 300       # how long to wait for the invitation, or for the group on resume
 join_window_seconds: 900              # initiator only, optional: when joining closes
 ```
 
@@ -38,6 +38,11 @@ closes, so a stale invitation can't start a run late. Expiry compares wall clock
 across machines: keep every node's clock NTP-synchronized. Without the setting,
 invitations don't expire and formation is bounded only by its control deadline.
 
+`output_dir` holds the run's state. Keep it after a failure: restarting the node
+with the same configuration resumes the run from there (see
+[If a node fails](application-training.md#if-a-node-fails)). Use a new
+`output_dir` for a new run.
+
 ## Shared plan
 
 Write the plan with `dromeus.make_plan` (see
@@ -48,9 +53,9 @@ map to the plan like this:
 | `make_plan` argument | Plan field | Notes |
 | --- | --- | --- |
 | `run_id` | `run_id` | Use a new ID for every run |
-| `participants` | `expected_participant_count` | 4 to 16; with an odd count, one node sits out each round in turn |
-| `rounds` | `round_count` | |
-| `local_steps` | `local_steps`, `algorithm_config.inner_steps` | Optimizer steps per round |
+| `num_nodes` | `expected_participant_count` | 4 to 16; with an odd count, one node sits out each round in turn |
+| `num_rounds` | `round_count` | |
+| `steps_per_round` | `local_steps`, `algorithm_config.inner_steps` | Optimizer steps per round |
 | `axl_version` | `environment.axl_version` | The AXL build the group pins; defaults to the bundled AXL commit |
 | `noloco` | `algorithm_config`, `artifact_codecs` | `top_k_fraction` turns on int8 compression |
 | `privacy` | `privacy`, `training.sampling` | Private runs use Poisson sampling |

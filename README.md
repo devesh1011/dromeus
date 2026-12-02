@@ -128,9 +128,12 @@ parameter meaning; the PyTorch integration exchanges compatible FP32 model
 state. Participants may hold different amounts of data, but each node has equal
 weight in the outer update.
 
-Membership stays fixed for the run. A peer failure or missed deadline can end
-training; automatic distributed restart is not implemented. Checkpoint restore
-requires compatible application state.
+Membership stays fixed for the run. A peer failure or missed deadline stops
+training on every node; restarting every node with the same command resumes the
+run from each node's last committed round, losing at most one round
+([If a node fails](https://github.com/devesh1011/dromeus/blob/main/guides/application-training.md#if-a-node-fails)).
+Nodes are not restarted automatically, and the group can't continue without the
+failed node. Private runs can't be resumed.
 
 > [!IMPORTANT]
 > Keeping datasets local does not make ordinary model updates private. Optional

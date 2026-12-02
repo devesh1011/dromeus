@@ -101,7 +101,9 @@ for a divergence/recovery decision.
 Each node's evidence log (`output_dir/logs/dromeus.jsonl`) records every
 state, warning and scale transition once as a `divergence_status` record, with the
 policy hash, threshold-set identity, sequence number, contributing window and
-measurements. Gaps in sequence numbers indicate omitted records.
+measurements. Gaps in sequence numbers indicate omitted records. After a node
+[resumes a failed run](application-training.md#if-a-node-fails), its detector
+starts again from warm-up and its sequence numbers start again at 1.
 
 Metrics, consensus and warnings share one bounded background event queue, so a
 slow or failed log write cannot block training. Local detector state updates even

@@ -130,8 +130,11 @@ validator describes it correctly. `state_dict`/`load_state_dict` must retain all
 optimizer history and accept their own output atomically; the callback cannot
 repair arbitrary broken optimizer implementations.
 
-Secure runs remain fresh-start only. A failed optimizer step leaves the entire
-horizon reservation spent; the trainer refuses further training and model export.
+Private runs can't be resumed after a node fails: start a new run, with a new
+`run_id` and `output_dir`, and the same ledger, which keeps what the failed run
+spent. A node restarted on the failed run's `output_dir` refuses to start. A
+failed optimizer step leaves the entire horizon reservation spent; the trainer
+refuses further training and model export.
 Do not delete/recreate the dataset-lineage ledger to restart a run. Raw private
 losses remain suppressed; public evaluation requires declared fixed holdout
 provenance. Publish explicit model-only exports, not local training checkpoints.
