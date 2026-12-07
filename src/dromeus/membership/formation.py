@@ -273,15 +273,56 @@ class FormationProtocol:
         transfer = await self._create_transfer_manager(
             local_key, manifest, manifest_hash
         )
-        for peer in sorted(peers):
-            await self._send_checkpoint(
-                transfer,
-                peer,
-                manifest=manifest,
-                checkpoint_path=checkpoint_path,
-                tensor_schema=tensor_schema,
-                deadline=deadline,
-            )
+        ready_keys = {local_key}
+        rejoining: set[PublicKey] = set()
+
+        def note_control(envelope: Envelope) -> None:
+            if (
+                envelope.message_type is MessageType.JOIN_REQUEST
+                and envelope.sender_public_key in peers
+            ):
+                rejoining.add(envelope.sender_public_key)
+            elif envelope.message_type is MessageType.READY:
+                ready = decode_message(
+                    envelope.payload,
+                    ReadyMessage,
+                    max_bytes=self._transport_limits.max_payload_bytes,
+                )
+                if ready.manifest_hash == manifest_hash:
+                    ready_keys.add(envelope.sender_public_key)
+
+        async def read_control() -> None:
+            # Participants that have the checkpoint resend READY until they
+            # hear START. Unread, they fill the control queue while later
+            # checkpoints go out, and a full queue stops the receiver, so the
+            # checkpoint's own acknowledgments could no longer arrive.
+            while True:
+                try:
+                    envelope = await self._receiver.receive(
+                        MessageChannel.CONTROL, timeout_seconds=1.0
+                    )
+                except TimeoutError:
+                    continue
+                note_control(envelope)
+
+        reader = asyncio.create_task(read_control())
+        try:
+            for peer in sorted(peers):
+                if reader.done():
+                    await reader  # a malformed control message fails formation
+                await self._send_checkpoint(
+                    transfer,
+                    peer,
+                    manifest=manifest,
+                    checkpoint_path=checkpoint_path,
+                    tensor_schema=tensor_schema,
+                    deadline=deadline,
+                )
+        finally:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        if not reader.cancelled() and reader.exception() is not None:
+            await reader
         validate_ready(
             manifest=manifest,
             local_public_key=local_key,
@@ -290,31 +331,16 @@ class FormationProtocol:
             checkpoint_hash=checkpoint_hash,
             local_tensor_schema=self._local_tensor_schema,
         )
-        ready_keys = {local_key}
         deadline = self._deadline()
         while len(ready_keys) < len(manifest.participants):
+            for peer in sorted(rejoining):
+                await self._send_join_accepted(peer, invitation.draft_hash)
+                await self._send_manifest(manifest, peer)
+            rejoining.clear()
             envelope = await self._poll_control(deadline)
             if envelope is None:
                 continue  # participants resend READY until they hear START
-            if (
-                envelope.message_type is MessageType.JOIN_REQUEST
-                and envelope.sender_public_key in peers
-            ):
-                await self._send_join_accepted(
-                    envelope.sender_public_key, invitation.draft_hash
-                )
-                await self._send_manifest(manifest, envelope.sender_public_key)
-                continue
-            if envelope.message_type is not MessageType.READY:
-                continue
-            ready = decode_message(
-                envelope.payload,
-                ReadyMessage,
-                max_bytes=self._transport_limits.max_payload_bytes,
-            )
-            if ready.manifest_hash != manifest_hash:
-                continue
-            ready_keys.add(envelope.sender_public_key)
+            note_control(envelope)
         for peer in sorted(peers):
             await self._send_start(peer, manifest_hash)
         started_keys = {local_key}

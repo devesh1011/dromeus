@@ -498,3 +498,91 @@ async def _form_with_losses(tmp_path: Path, lose: set[MessageType]) -> None:
     finally:
         for node in nodes:
             await node.stop()
+
+
+class _SlowToLastPeerTransport(InMemoryTransport):
+    """Holds the initiator's transfer start to one participant for a while."""
+
+    def __init__(
+        self, *, network: InMemoryNetwork, public_key: str, slow_peer: str, delay: float
+    ) -> None:
+        super().__init__(network=network, public_key=public_key)
+        self._slow_peer = slow_peer
+        self._delay = delay
+
+    async def send(self, destination: str, payload: bytes) -> None:
+        if destination == self._slow_peer:
+            envelope = decode_envelope(
+                payload,
+                authenticated_sender=await self.local_public_key(),
+                participant_keys=None,
+                max_payload_bytes=len(payload),
+            )
+            if envelope.message_type is MessageType.TRANSFER_BEGIN:
+                await asyncio.sleep(self._delay)
+        await super().send(destination, payload)
+
+
+def test_resent_ready_messages_do_not_stall_checkpoint_delivery(
+    tmp_path: Path,
+) -> None:
+    """Participants that have the checkpoint resend READY while the initiator
+    still sends it to the others. Unread, those messages filled the control
+    queue, the receiver stopped, and the last checkpoint's acknowledgments
+    never arrived (8-node rehearsal, 2026-12-07)."""
+    asyncio.run(_form_with_a_slow_last_checkpoint(tmp_path))
+
+
+async def _form_with_a_slow_last_checkpoint(tmp_path: Path) -> None:
+    manifest = SealedManifest.model_validate(manifest_data())
+    draft_data = manifest.model_dump(mode="python")
+    for field in ("draft_hash", "participants", "initial_checkpoint_hash", "tensor_schema"):
+        del draft_data[field]
+    draft_data.update(expected_participant_count=8)
+    # Fast READY resends against a slow last checkpoint, with room for that
+    # checkpoint inside the formation deadline.
+    draft_data["transport"].update(
+        max_retries=1, retry_timeout_seconds=0.05, transfer_lifetime_seconds=2.0
+    )
+    draft = DraftRunSpec.model_validate(draft_data)
+    network = InMemoryNetwork()
+    transports: list[InMemoryTransport] = [
+        _SlowToLastPeerTransport(
+            network=network, public_key="peer-0", slow_peer="peer-7", delay=1.5
+        ),
+        *(
+            InMemoryTransport(network=network, public_key=f"peer-{index}")
+            for index in range(1, 8)
+        ),
+    ]
+    nodes = [
+        NodeRuntime(
+            transport=transport,
+            draft=draft,
+            environment=manifest.environment,
+            dataset=manifest.dataset,
+            artifact_root=tmp_path / f"artifacts-{index}",
+        )
+        for index, transport in enumerate(transports)
+    ]
+    checkpoint = tmp_path / "checkpoint.safetensors"
+    write_checkpoint(checkpoint)
+    invitation = create_invitation(draft=draft, initiator_public_key="peer-0")
+    tasks = [
+        asyncio.create_task(
+            nodes[0].initiate(
+                checkpoint_path=checkpoint, tensor_schema=manifest.tensor_schema
+            )
+        ),
+        *(asyncio.create_task(node.join(invitation=invitation)) for node in nodes[1:]),
+    ]
+    try:
+        results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=15.0)
+        assert len({result.manifest_hash for result in results}) == 1
+        assert all(node.state is NodeState.READY for node in nodes)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for node in nodes:
+            await node.stop()
