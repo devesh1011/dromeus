@@ -72,5 +72,4 @@ It uses public synthetic data and fresh synthetic privacy ledgers.
 ## Past milestones
 
 Benchmarks and evidence for earlier milestones are verified at their release tags
-(`v0.1.0`, `v0.2.0`, `v0.3.0`), not on `main`. Retained results under
-`benchmarks/results/` are frozen and excluded from type checking.
+(`v0.1.0`, `v0.2.0`, `v0.3.0`).

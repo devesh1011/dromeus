@@ -76,10 +76,7 @@ only-include = ["src", "pyproject.toml", "README.md", "LICENSE"]
 
 [tool.pyright]
 extraPaths = [".", "src", "tests", "packages/dromeus-axl/src"]
-include = ["src", "tests", "benchmarks", "packages/dromeus-axl/src"]
-# Retained results are frozen evidence for their tagged release, not code
-# maintained against the current library.
-exclude = ["benchmarks/results"]
+include = ["src", "tests", "packages/dromeus-axl/src"]
 typeCheckingMode = "strict"
 
 [tool.pytest.ini_options]

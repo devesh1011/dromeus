@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 from support.application_fixture import application_draft
+from support.paths import TESTS_ROOT
 from support.sample_manifest import manifest_data
 
 from dromeus.manifests.canonical import (
@@ -17,10 +18,7 @@ from dromeus.manifests.models import DivergencePolicy, DraftRunSpec, SealedManif
 
 def test_validated_digit_policy_survives_deployment_loading(tmp_path: Path) -> None:
     # This synthetic draft checks configuration binding, not workload validation.
-    path = (
-        Path(__file__).parents[3]
-        / "benchmarks/results/m3/configurations/divergence-policy.json"
-    )
+    path = TESTS_ROOT / "fixtures" / "divergence-policy.json"
     policy = DivergencePolicy.model_validate_json(path.read_bytes())
     assert canonical_hash(policy) == (
         "d7a815d67ff04c9419231b89a400d63f2e951063c1c37ff67fef699cd407a448"

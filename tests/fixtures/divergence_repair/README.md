@@ -15,17 +15,11 @@ original index/freeze hashes, policy hash, and fixture content hash are retained
 These truncated single-monitor traces cannot establish full-horizon recovery,
 independent repetitions, live delivery, or held-out performance.
 
-Regenerate from the retained public archive with:
+The [M3 evidence index](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/README.md)
+lists the retained logs, configurations and warning assessments. The original
+capture script and its input index were omitted from the release. To compare the
+current fixture with the captured copy, run this from the repository root:
 
 ```bash
-uv run --no-sync python -m benchmarks.m3.repair_replay \
-  --index benchmarks/results/m3/final-2026-10-21/detector/validation-index-retry1.json \
-  --frozen benchmarks/results/m3/final-2026-10-21/detector/frozen-policy.json \
-  --capture-fixture tests/fixtures/divergence_repair/historical.json
+git show v0.3.0:tests/fixtures/divergence_repair/historical.json | cmp - tests/fixtures/divergence_repair/historical.json
 ```
-
-The command intentionally exits 1 because the original warning policy fails its
-readiness check. An exit code of zero means the declared replay suite passes,
-never production certification. `--probe growth_ratio=3` evaluates a development
-candidate without modifying the fixture or original policy; it is not untouched
-assessment. The unit test separately preserves the original failed result.

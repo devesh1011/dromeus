@@ -2,7 +2,7 @@
 
 Any run can opt into `divergence_detection` with a `DivergencePolicy` in its plan.
 Every threshold is explicit; the library does not install a universal default.
-The M3 [October 25 repair report](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/divergence-repair-2026-10-25/REPORT.md)
+The M3 [warning assessment](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/results/warning-detection/assessment.json)
 validates the growth-ratio-3 policy for its declared small digit workload only.
 It recorded zero false warning entries across 11 no-injection groups and detected
 all three injected-fault groups within two committed rounds. Each group's four
@@ -10,7 +10,7 @@ monitors are correlated. Any other thresholds remain exploratory until calibrate
 
 ## Use the validated digit policy
 
-[`divergence-policy.json`](../benchmarks/results/m3/configurations/divergence-policy.json) is an exact
+[`divergence-policy.json`](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/configurations/divergence-policy.json) is an exact
 copy of the measured policy. Its canonical policy hash is
 `d7a815d67ff04c9419231b89a400d63f2e951063c1c37ff67fef699cd407a448`, and its
 threshold-set ID remains `m3-repair-candidate-growth-ratio3`. Keeping that measured
@@ -21,7 +21,7 @@ Use it only for the recorded four-worker public CNN digit recipe: MNIST, USPS,
 SVHN and Optical Digits; 75 NoLoCo rounds with 10 local steps per round; ordinary,
 private sigma 1/sigma 4, and the declared growing-offset fault. Compression and
 unequal-data/label-skew each received one auxiliary smoke check. Consult the
-report and the frozen recipes at tag [`v0.3.0`](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/README.md)
+assessment and the frozen recipes at tag [`v0.3.0`](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/README.md)
 before reusing the profile. It does not establish
 thresholds for text models, other recipes, secure private datasets, or all failure
 families. Low disagreement can still accompany poor accuracy or shared collapse.
@@ -35,7 +35,7 @@ from pathlib import Path
 
 import dromeus
 
-source = Path("benchmarks/results/m3/configurations/divergence-policy.json")
+source = Path("tests/fixtures/divergence-policy.json")
 if hashlib.sha256(source.read_bytes()).hexdigest() != (
     "f8d8fda6688c750e1cd679f6ed81e8f12e9607080162e47c3b4222d2b4955aa5"
 ):
@@ -141,5 +141,4 @@ All evidence shares the bounded background queue, including runs without
 detection. Missing evidence can therefore reflect missing sketches or delivery
 loss; it does not mean zero divergence.
 
-The per-node plotting tool used for the M3 study, and the source-bound logs it
-plotted, are available at tag [`v0.3.0`](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/divergence-repair-2026-10-25/REPORT.md).
+The M3 tag preserves the [worker logs](https://github.com/devesh1011/dromeus/tree/v0.3.0/benchmarks/results/m3/audit/training-logs) and the [warning assessment](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/results/warning-detection/assessment.json).
