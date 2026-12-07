@@ -111,6 +111,10 @@ def _draft() -> DraftRunSpec:
     data["round_count"] = ROUNDS
     data["transport"]["max_retries"] = 1
     data["transport"]["retry_timeout_seconds"] = 0.05
+    # Retries stay fast, but a pair round (training, run-store writes, exchange)
+    # gets seconds, not the 0.3 s these retries alone would allow: shared CI
+    # runners with slow disks missed that deadline now and then.
+    data["transport"]["transfer_lifetime_seconds"] = 5.0
     return DraftRunSpec.model_validate(data)
 
 
