@@ -19,7 +19,9 @@ logs/*.log
 # Quickstart and local run output
 /runs/
 
-# Local formation dashboard runtime
+# Demo tooling (dashboard) stays local; it is not part of Dromeus.
+/demo/
+/tests/unit/demo/
 .demo-cache/
 
 # Misc
