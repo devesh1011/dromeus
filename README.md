@@ -77,7 +77,7 @@ back:
 
 ```bash
 source .venv/bin/activate
-uv pip install "torch==$(python -c 'import torch; print(torch.__version__.split("+")[0])')" \
+uv pip install "torch==$(python -c 'import torch; print(torch.__version__.split("+")[0])')+cu126" \
   --index-url https://download.pytorch.org/whl/cu126
 ```
 
