@@ -690,7 +690,8 @@ class FormationProtocol:
             except TransferError as error:
                 if time.monotonic() >= deadline:
                     self._fail_formation(
-                        f"could not deliver the initial checkpoint to {peer[:8]}",
+                        f"could not deliver the initial checkpoint to {peer[:8]}: "
+                        f"{error}",
                         error,
                     )
             await self._send_manifest(manifest, peer)

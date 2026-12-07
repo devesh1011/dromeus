@@ -79,13 +79,17 @@ def model_state_alias_groups(model: nn.Module) -> tuple[tuple[str, ...], ...]:
             if stride < span:
                 raise TaskError(f"unsupported overlapping model state: {name}")
             span += (size - 1) * stride
-        start = (
-            value.untyped_storage().data_ptr()
-            + value.storage_offset() * value.element_size()
-        )
+        base = value.untyped_storage().data_ptr()
+        offset = value.storage_offset() * value.element_size()
+        if value.device.type == "mps":
+            # MPS reports a buffer handle, not an address: only tensors on one
+            # storage can overlap, so compare offsets within each storage.
+            region, start = f"mps:{base}", offset
+        else:
+            region, start = str(value.device), base + offset
         end = start + span * value.element_size()
         layout = (start, end, value.dtype, shape, strides)
-        devices.setdefault(str(value.device), []).append((layout, name))
+        devices.setdefault(region, []).append((layout, name))
     aliases: list[tuple[str, ...]] = []
     for values in devices.values():
         previous: _StateLayout | None = None

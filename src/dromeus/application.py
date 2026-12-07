@@ -56,6 +56,58 @@ DEFAULT_TRANSPORT = TransportLimits(
     chunk_size_bytes=64 * 1024,
     window_size=2,
 )
+_MIB = 1024 * 1024
+# Slowest transfer rate the default lifetime allows for a whole artifact.
+_MIN_TRANSFER_BYTES_PER_SECOND = 256 * 1024
+
+
+def model_state_bytes(task: TrainingTask) -> int:
+    """Bytes of the model's state: the size of an initial checkpoint's tensors."""
+    model = task.model_init()
+    return sum(t.numel() * t.element_size() for t in model.state_dict().values())
+
+
+def default_transport(model_bytes: int) -> TransportLimits:
+    """Transport limits that fit a model whose state is `model_bytes`.
+
+    The initial checkpoint is one artifact of the model's state; a round's update
+    bundle carries two (outer gradient and slow weights). Small models keep the
+    fixed defaults; larger ones get room for both, and a transfer lifetime that
+    allows a slow link to finish one artifact.
+    """
+    artifact = model_bytes + _MIB  # tensors plus their safetensors header
+    if 2 * artifact <= DEFAULT_TRANSPORT.max_payload_bytes:
+        return DEFAULT_TRANSPORT
+    return TransportLimits.model_validate(
+        {
+            **DEFAULT_TRANSPORT.model_dump(),
+            "max_payload_bytes": 2 * artifact,
+            # Single messages stay well under AXL's 16 MiB message limit.
+            "max_message_payload_bytes": DEFAULT_TRANSPORT.max_payload_bytes,
+            "max_artifact_bytes": artifact,
+            "artifact_store_capacity_bytes": 2 * artifact,
+            "transfer_lifetime_seconds": max(
+                DEFAULT_TRANSPORT.transfer_lifetime_limit,
+                artifact / _MIN_TRANSFER_BYTES_PER_SECOND,
+            ),
+        }
+    )
+
+
+def _check_transport_fits(transport: TransportLimits, model_bytes: int) -> None:
+    if transport.artifact_size_limit < model_bytes:
+        raise PlanError(
+            f"transport artifact limit ({transport.artifact_size_limit} bytes) is "
+            f"smaller than the model's state ({model_bytes} bytes); the initial "
+            "checkpoint could not be sent. Leave transport unset to size it to "
+            "the model"
+        )
+    if transport.max_update_bundle_bytes < 2 * model_bytes:
+        raise PlanError(
+            f"transport payload limit ({transport.max_update_bundle_bytes} bytes) is "
+            f"smaller than a round's update ({2 * model_bytes} bytes). Leave "
+            "transport unset to size it to the model"
+        )
 
 
 def definition_hash(definition: str) -> str:
@@ -92,14 +144,18 @@ def code_hash(*modules: ModuleType | Path) -> str:
 class NoLoCo:
     """NoLoCo outer-step settings shared by the group.
 
-    Set `top_k_fraction` to compress updates: the outer gradient sends its largest
-    entries as int8 and slow weights are sent as int8. None sends exact values.
+    Updates are compressed by default: the outer gradient sends its largest
+    `top_k_fraction` of entries as int8 (the rest carry over to later rounds as
+    local error feedback) and slow weights are sent as int8, about a fifth of the
+    exact size. Set `top_k_fraction=None` to send exact float32 values.
     """
 
     alpha: float = 0.5
     beta: float = 0.7
     gamma: float = 0.7
-    top_k_fraction: float | None = None
+    # 0.45 kept accuracy within one point of exact updates in the M2 benchmarks;
+    # 0.10 lost five points.
+    top_k_fraction: float | None = 0.45
 
     def codecs(self) -> tuple[ArtifactCodec, ...]:
         if self.top_k_fraction is None:
@@ -256,6 +312,11 @@ def draft_for_task(
     dromeus_version, pytorch_version = installed_versions()
     model_hash = definition_hash(task.model_definition)
     training = describe_task(task, sampling="poisson" if privacy else "shuffle")
+    model_bytes = model_state_bytes(task)
+    if transport is None:
+        transport = default_transport(model_bytes)
+    else:
+        _check_transport_fits(transport, model_bytes)
     try:
         return DraftRunSpec(
             run_id=run_id,
@@ -276,7 +337,7 @@ def draft_for_task(
             round_count=num_rounds,
             peer_scheduler_seed=seed,
             codec_id="safetensors",
-            transport=transport or DEFAULT_TRANSPORT,
+            transport=transport,
             consensus_sketch=ConsensusSketchConfig(seed=seed),
             training=training,
             algorithm_config=NoLoCoConfig(
