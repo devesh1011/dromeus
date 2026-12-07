@@ -53,8 +53,8 @@ DEFAULT_TRANSPORT = TransportLimits(
     max_payload_bytes=8 * 1024 * 1024,
     max_retries=3,
     retry_timeout_seconds=5.0,
-    chunk_size_bytes=64 * 1024,
-    window_size=2,
+    chunk_size_bytes=1024 * 1024,
+    window_size=4,
 )
 _MIB = 1024 * 1024
 # Slowest transfer rate the default lifetime allows for a whole artifact.
