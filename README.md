@@ -70,6 +70,17 @@ cd dromeus
 ./scripts/bootstrap
 ```
 
+On Linux, the checkout installs PyTorch's CPU build. To train on an NVIDIA GPU,
+replace it with a CUDA build of the same release (here CUDA 12.6) and keep using
+the activated environment, since `uv sync` or `uv run` would put the CPU build
+back:
+
+```bash
+source .venv/bin/activate
+uv pip install "torch==$(python -c 'import torch; print(torch.__version__.split("+")[0])')" \
+  --index-url https://download.pytorch.org/whl/cu126
+```
+
 Or install the pre-release from PyPI, in a virtual environment or an activated
 conda environment:
 
