@@ -9,6 +9,15 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## Unreleased
+
+### Added
+
+- `examples/gpt_pooled_baseline.py`: trains the GPT example's model on one
+  machine on every author's books, for as many batches as a group trains, and
+  scores it on the same holdout once per group round, so a group's scores can be
+  compared with a model that saw all the text in one place.
+
 ## 0.4.0rc5 (2026-12-07)
 
 ### Changed

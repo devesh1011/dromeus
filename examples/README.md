@@ -1,4 +1,17 @@
-# Example: custom regression
+# Examples
+
+## Small GPT
+
+A byte-level GPT (10.9M parameters) that each node trains on a different
+author's Project Gutenberg books, scored on a shared holdout. The
+[guide](https://dromeus.mintlify.site/guides/gpt-example) walks through a run.
+
+| File | Purpose |
+| --- | --- |
+| [`gpt_training.py`](gpt_training.py) | The task, and `fetch` for each node's books. |
+| [`gpt_pooled_baseline.py`](gpt_pooled_baseline.py) | The same model trained on one machine on every author's books, for comparison with a group. |
+
+## Custom regression
 
 A complete, runnable task for four or more nodes.
 
@@ -21,7 +34,7 @@ Before running:
    ```bash
    uv run dromeus plan examples/custom-regression-plan.yaml \
      --task examples.custom_training:task --run-id custom-regression \
-     --participants 4 --rounds 20 --local-steps 10
+     --num-nodes 4 --num-rounds 20 --steps-per-round 10
    ```
 
    The committed plan records the Dromeus, PyTorch and AXL versions it was
