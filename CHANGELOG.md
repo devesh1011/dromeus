@@ -31,6 +31,17 @@ their formats.
   MPS buffer handles as memory addresses and refused every model as
   "overlapping model state".
 - A failed initial checkpoint delivery now names its cause.
+- Formation no longer stalls in larger groups on slow links. While the
+  initiator sent the initial checkpoint to each participant in turn, it read no
+  control messages; participants that already had the checkpoint kept resending
+  READY, filled the control queue, and stopped the initiator's receiver, so the
+  acknowledgments for the checkpoints still in flight never arrived. An 8-node
+  group across three regions and two home connections failed to form this way.
+- Groups spanning regions can form and train with the default transport limits.
+  Transfers sent 64 KiB chunks two at a time, about 120 KB/s between Mumbai and
+  N. Virginia, so a 44 MB initial checkpoint ran out of transfer lifetime
+  halfway. Default chunks are now 1 MiB, four in flight (about 1.4 MB/s on the
+  same link).
 - A slow node no longer stops the run. A node waited for its peer to finish
   training only as long as an update transfer may take, then failed with "pair
   round deadline exceeded", so a machine whose local steps took longer than
