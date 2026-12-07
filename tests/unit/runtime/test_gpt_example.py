@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import torch
 
 import dromeus
+from examples import gpt_pooled_baseline as baseline
 from examples import gpt_training as gpt
 
 RECORD = gpt.BLOCK_SIZE + 1
@@ -105,3 +107,26 @@ def test_the_task_makes_a_plan(tmp_path: Path) -> None:
         steps_per_round=1,
     )
     dromeus.check_plan(plan, gpt.task())
+
+
+def test_pooled_baseline_scores_once_per_group_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "train.bin").write_bytes(bytes(range(256)) * (RECORD * 3 // 256 + 1))
+    records = len(gpt.AUTHORS) * gpt.HOLDOUT_RECORDS
+    holdout = bytes(range(256)) * (records * RECORD // 256)
+    (tmp_path / "holdout.bin").write_bytes(holdout)
+    monkeypatch.setenv("DROMEUS_GPT_DATA", str(tmp_path))  # restored after the test
+    monkeypatch.setattr(gpt, "HOLDOUT_SHA256", hashlib.sha256(holdout).hexdigest())
+    monkeypatch.setattr(gpt, "_holdout", None)
+    output = tmp_path / "baseline.jsonl"
+
+    final = baseline.train(
+        tmp_path, nodes=2, rounds=2, steps_per_round=1, output=output
+    )
+
+    lines = [json.loads(line) for line in output.read_text().splitlines()]
+    assert [(line["round"], line["steps"]) for line in lines] == [(0, 2), (1, 4)]
+    assert lines[-1]["records_seen"] == 4 * gpt.BATCH_SIZE
+    assert {k: lines[-1][k] for k in final} == final
+    assert set(final) == {"bits_per_byte"} | {f"bits_per_byte_{a}" for a in gpt.AUTHORS}

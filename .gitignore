@@ -52,6 +52,7 @@ aws
 !/examples/__init__.py
 !/examples/custom_training.py
 !/examples/gpt_training.py
+!/examples/gpt_pooled_baseline.py
 !/examples/custom-regression-plan.yaml
 !/examples/node.yaml
 !/examples/quickstart/
