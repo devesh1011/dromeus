@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dromeus live run</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface-1: #ffffff;
+  --text-primary: #191919; --text-secondary: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,0.10);
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface-1: #191919;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,0.10);
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh; background: var(--page); color: var(--text-primary);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 24px;
+}
+.wrap { max-width: 1180px; margin: 0 auto; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 24px; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+.sub { color: var(--text-secondary); }
+.stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.stat { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; min-width: 150px; }
+.stat .value { font-size: 24px; font-weight: 600; }
+.stat .label { color: var(--text-secondary); font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 16px; position: relative; }
+.card h2 { font-size: 15px; margin: 0 0 2px; font-weight: 600; }
+.card .note { color: var(--text-secondary); font-size: 12px; margin-bottom: 8px; }
+.card select { font: inherit; margin-left: 6px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; color: var(--text-secondary); font-size: 12px; }
+.legend span::before { content: ""; display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; background: var(--c); }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.12); display: none; white-space: nowrap; }
+.tip .row { display: flex; align-items: center; gap: 6px; }
+.tip .row::before { content: ""; width: 12px; height: 2px; background: var(--c); }
+.tip b { font-variant-numeric: tabular-nums; }
+.tip .head { color: var(--text-secondary); margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); }
+th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+td.num, th.num { text-align: right; }
+.key { display: inline-block; width: 14px; height: 2px; background: var(--c); vertical-align: middle; margin-right: 8px; }
+.status::before { margin-right: 6px; font-weight: 700; }
+.status.training::before { content: "●"; color: var(--good); }
+.status.complete::before { content: "✓"; color: var(--good); }
+.status.forming::before { content: "○"; color: var(--text-secondary); }
+.status.waiting::before { content: "◐"; color: var(--warning); }
+.status.stopped::before { content: "■"; color: var(--critical); }
+.warn { color: var(--text-primary); }
+.warn::before { content: "▲ "; color: var(--serious); }
+details { margin-top: 8px; color: var(--text-secondary); font-size: 12px; }
+details table { margin-top: 6px; }
+.stale { opacity: .55; }
+.empty { color: var(--text-secondary); padding: 24px 0; text-align: center; }
+</style>
+</head>
+<body>
+<div class="viz-root" id="root"><div class="wrap">
+  <header>
+    <h1>Dromeus live run</h1>
+    <span class="sub" id="run">waiting for nodes…</span>
+    <span class="sub" id="updated"></span>
+  </header>
+  <div class="stats" id="stats"></div>
+  <div class="grid">
+    <div class="card" id="loss-card"><h2>Training loss</h2><div class="note">Each node's loss on its own data, per round. Lower is better.</div></div>
+    <div class="card" id="metric-card"><h2>Evaluation <select id="metric" aria-label="Metric"></select></h2><div class="note">Every node scored on the same public held-out data.</div></div>
+    <div class="card" id="spread-card"><h2>Consensus spread</h2><div class="note">How far apart the nodes' models are (group mean). Falling means they agree on one model.</div></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2>Nodes</h2>
+    <table id="nodes" aria-label="Nodes"></table>
+  </div>
+</div></div>
+<script>
+"use strict";
+const SLOTS = 8;
+let state = null;
+let colors = {};          // node -> slot, by first appearance; never reassigned
+const charts = {};
+
+function color(node) {
+  if (!(node in colors)) colors[node] = Object.keys(colors).length % SLOTS + 1;
+  return `var(--series-${colors[node]})`;
+}
+function el(tag, attrs = {}, text) {
+  const ns = ["svg","path","line","text","rect","g","circle"].includes(tag) ? "http://www.w3.org/2000/svg" : null;
+  const e = ns ? document.createElementNS(ns, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function fmt(v) {
+  if (v === null || v === undefined) return "–";
+  const a = Math.abs(v);
+  if (a !== 0 && (a < 0.001 || a >= 1e5)) return v.toExponential(2);
+  return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(3);
+}
+function bytes(n) {
+  if (!n) return "–";
+  const u = ["B","KB","MB","GB","TB"]; let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(n >= 100 ? 0 : 1)} ${u[i]}`;
+}
+function niceTicks(lo, hi, count) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const step0 = (hi - lo) / count, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const first = Math.floor(lo / step), last = Math.ceil(hi / step);
+  const ticks = [];
+  for (let i = first; i <= last; i++) ticks.push(+(i * step).toFixed(10));
+  return ticks;
+}
+
+// series: [{name, color, points: [[x, y], ...]}]
+function lineChart(card, key, series) {
+  let c = charts[key];
+  if (!c) {
+    c = charts[key] = {
+      svg: el("svg", {viewBox: "0 0 520 240", role: "img"}),
+      legend: el("div", {class: "legend"}),
+      tip: el("div", {class: "tip"}),
+      details: el("details"),
+    };
+    c.details.append(el("summary", {}, "Show data"), el("table"));
+    card.append(c.svg, c.legend, c.details, c.tip);
+  }
+  const {svg, legend, tip} = c;
+  svg.replaceChildren(); legend.replaceChildren();
+  const all = series.flatMap(s => s.points);
+  if (!all.length) { svg.append(el("text", {x: 260, y: 120, "text-anchor": "middle"}, "no rounds yet")); return; }
+  const W = 520, H = 240, L = 48, R = 16, T = 8, B = 28;
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(x0 + 1, ...xs);
+  const yt = niceTicks(Math.min(...ys), Math.max(...ys), 4);
+  const y0 = yt[0], y1 = yt[yt.length - 1];
+  const X = x => L + (x - x0) / (x1 - x0) * (W - L - R);
+  const Y = y => T + (1 - (y - y0) / (y1 - y0 || 1)) * (H - T - B);
+  for (const t of yt) {
+    svg.append(el("line", {x1: L, x2: W - R, y1: Y(t), y2: Y(t), stroke: "var(--grid)", "stroke-width": 1}));
+    svg.append(el("text", {x: L - 6, y: Y(t) + 4, "text-anchor": "end"}, fmt(t)));
+  }
+  for (const t of niceTicks(x0, x1, 6).filter(t => t >= x0 && t <= x1 && Number.isInteger(t)))
+    svg.append(el("text", {x: X(t), y: H - 8, "text-anchor": "middle"}, t));
+  svg.append(el("line", {x1: L, x2: W - R, y1: H - B, y2: H - B, stroke: "var(--axis)", "stroke-width": 1}));
+  for (const s of series) {
+    if (!s.points.length) continue;
+    const d = s.points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
+    svg.append(el("path", {d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+    const last = s.points[s.points.length - 1];
+    svg.append(el("circle", {cx: X(last[0]), cy: Y(last[1]), r: 4, fill: s.color, stroke: "var(--surface-1)", "stroke-width": 2}));
+    if (series.length > 1) {
+      const item = el("span", {}, s.name); item.style.setProperty("--c", s.color); legend.append(item);
+    }
+  }
+  // crosshair + one tooltip for every series at the nearest round
+  const cross = el("line", {y1: T, y2: H - B, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden"});
+  const hit = el("rect", {x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent", tabindex: 0});
+  svg.append(cross, hit);
+  const rounds = [...new Set(xs)].sort((a, b) => a - b);
+  function show(round, clientX) {
+    cross.setAttribute("x1", X(round)); cross.setAttribute("x2", X(round)); cross.setAttribute("visibility", "visible");
+    tip.replaceChildren(el("div", {class: "head"}, `round ${round}`));
+    for (const s of series) {
+      const p = s.points.find(p => p[0] === round);
+      if (!p) continue;
+      const row = el("div", {class: "row"}); row.style.setProperty("--c", s.color);
+      row.append(el("b", {}, fmt(p[1])), document.createTextNode(series.length > 1 ? s.name : ""));
+      tip.append(row);
+    }
+    const box = c.svg.getBoundingClientRect(), card = c.svg.parentElement.getBoundingClientRect();
+    const px = box.left - card.left + X(round) / W * box.width;
+    tip.style.display = "block";
+    tip.style.left = Math.min(px + 12, card.width - tip.offsetWidth - 8) + "px";
+    tip.style.top = (box.top - card.top + 8) + "px";
+  }
+  const nearest = clientX => {
+    const box = svg.getBoundingClientRect(), x = (clientX - box.left) / box.width * W;
+    const r = x0 + (x - L) / (W - L - R) * (x1 - x0);
+    return rounds.reduce((a, b) => Math.abs(b - r) < Math.abs(a - r) ? b : a);
+  };
+  hit.addEventListener("pointermove", e => show(nearest(e.clientX)));
+  hit.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+  hit.addEventListener("focus", () => show(rounds[rounds.length - 1]));
+  hit.addEventListener("blur", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
+  // table view
+  const table = c.details.querySelector("table"); table.replaceChildren();
+  const head = el("tr"); head.append(el("th", {}, "round"));
+  for (const s of series) head.append(el("th", {class: "num"}, s.name));
+  table.append(head);
+  for (const r of rounds) {
+    const tr = el("tr"); tr.append(el("td", {}, r));
+    for (const s of series) { const p = s.points.find(p => p[0] === r); tr.append(el("td", {class: "num"}, p ? fmt(p[1]) : "–")); }
+    table.append(tr);
+  }
+}
+
+function stat(value, label) {
+  const d = el("div", {class: "stat"}); d.append(el("div", {class: "value"}, value), el("div", {class: "label"}, label)); return d;
+}
+
+function render() {
+  if (!state) return;
+  for (const n of state.nodes) color(n.node);
+  document.getElementById("run").textContent = state.run_id ? `run ${state.run_id}` : "waiting for nodes…";
+  const nodes = state.nodes;
+  const regions = new Set(nodes.map(n => n.region));
+  const committed = nodes.length ? Math.min(...nodes.map(n => n.rounds_committed)) : 0;
+  const warnings = nodes.filter(n => n.warning).length;
+  const last = state.consensus[state.consensus.length - 1];
+  document.getElementById("stats").replaceChildren(
+    stat(String(nodes.length), "nodes"),
+    stat(String(regions.size), "regions"),
+    stat(String(committed), "rounds every node committed"),
+    stat(last ? fmt(last[1]) : "–", "latest consensus spread"),
+    stat(String(warnings), "divergence warnings"),
+  );
+  const named = obj => Object.entries(obj).map(([name, points]) => ({name, color: color(name), points}));
+  lineChart(document.getElementById("loss-card"), "loss", named(state.loss));
+  const select = document.getElementById("metric");
+  const names = Object.keys(state.metrics);
+  const chosen = names.includes(select.value) ? select.value : names[0];
+  if ([...select.options].map(o => o.value).join() !== names.join()) {
+    select.replaceChildren(...names.map(n => el("option", {value: n}, n)));
+  }
+  select.value = chosen || "";
+  select.style.display = names.length ? "" : "none";
+  lineChart(document.getElementById("metric-card"), "metric", chosen ? named(state.metrics[chosen]) : []);
+  lineChart(document.getElementById("spread-card"), "spread", [{name: "group", color: "var(--series-1)", points: state.consensus}]);
+  const table = document.getElementById("nodes");
+  table.replaceChildren();
+  const head = el("tr");
+  for (const [h, cls] of [["node"], ["region"], ["status"], ["round", "num"], ["rounds", "num"], ["round time", "num"], ["sent", "num"], ["divergence"]])
+    head.append(el("th", cls ? {class: cls} : {}, h));
+  table.append(head);
+  if (!nodes.length) {
+    const tr = el("tr"); tr.append(el("td", {colspan: 8, class: "empty"}, "No node has reported yet.")); table.append(tr);
+  }
+  for (const n of nodes) {
+    const tr = el("tr");
+    const name = el("td"); const key = el("span", {class: "key"}); key.style.setProperty("--c", color(n.node));
+    name.append(key, document.createTextNode(n.node));
+    const status = el("td", {class: "status " + n.status.split(" ")[0]}, n.status);
+    const div = el("td", n.warning ? {class: "warn"} : {}, n.divergence ? n.divergence.replace("_", " ") : "–");
+    tr.append(name, el("td", {}, n.region), status,
+      el("td", {class: "num"}, n.round ?? "–"), el("td", {class: "num"}, n.rounds_committed),
+      el("td", {class: "num"}, n.round_seconds == null ? "–" : n.round_seconds.toFixed(1) + " s"),
+      el("td", {class: "num"}, bytes(n.bytes_sent)), div);
+    table.append(tr);
+  }
+}
+
+async function poll() {
+  const root = document.getElementById("root");
+  try {
+    const answer = await fetch("api/state", {cache: "no-store"});
+    if (!answer.ok) throw new Error(answer.status);
+    state = await answer.json();
+    root.classList.remove("stale");
+    document.getElementById("updated").textContent = "updated " + new Date().toLocaleTimeString();
+    render();
+  } catch (e) {
+    root.classList.add("stale");
+    document.getElementById("updated").textContent = "collector unreachable, retrying…";
+  }
+  setTimeout(poll, 3000);
+}
+document.getElementById("metric").addEventListener("change", render);
+poll();
+</script>
+</body>
+</html>
