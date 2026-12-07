@@ -57,7 +57,7 @@ map to the plan like this:
 | `num_rounds` | `round_count` | |
 | `steps_per_round` | `local_steps`, `algorithm_config.inner_steps` | Optimizer steps per round |
 | `axl_version` | `environment.axl_version` | The AXL build the group pins; defaults to the bundled AXL commit |
-| `noloco` | `algorithm_config`, `artifact_codecs` | `top_k_fraction` turns on int8 compression |
+| `noloco` | `algorithm_config`, `artifact_codecs` | Updates are compressed by default (`top_k_fraction=0.45`, int8); `None` sends exact values |
 | `privacy` | `privacy`, `training.sampling` | Private runs use Poisson sampling |
 | `transport` | `transport` | Retry, chunk and window limits for the network |
 | `divergence` | `divergence_detection` | Optional warnings |

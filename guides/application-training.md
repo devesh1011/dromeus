@@ -85,6 +85,11 @@ outer step and update compression, `privacy=dromeus.Privacy(...)` for private
 training, `transport=dromeus.TransportLimits(...)` for WAN tuning and
 `divergence=dromeus.DivergencePolicy(...)` for [divergence warnings](divergence-monitoring.md).
 
+Updates are compressed by default. Each round, a node sends the largest 45% of
+its outer gradient's entries as int8 and keeps the rest as error feedback for
+later rounds, and sends its slow weights as int8: about a fifth of the exact
+float32 size. To send exact values, pass `noloco=dromeus.NoLoCo(top_k_fraction=None)`.
+
 The same plan, without the optional settings, from the command line:
 
 ```bash

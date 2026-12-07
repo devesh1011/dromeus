@@ -88,6 +88,7 @@ benchmarks/results/local-data-validation/
 !/examples/README.md
 !/examples/__init__.py
 !/examples/custom_training.py
+!/examples/gpt_training.py
 !/examples/custom-regression-plan.yaml
 !/examples/node.yaml
 !/examples/quickstart/

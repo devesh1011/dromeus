@@ -53,9 +53,9 @@ updates happen between peers without a global all-reduce.
 
 AXL runs beside each application and handles encrypted network routing. Dromeus
 adds chunk acknowledgments, bounded retries, and checks on the sender, round,
-and tensor contents. Top-k sparsification and 8-bit quantization reduce update
-traffic, while error feedback carries outer-gradient compression error into
-later rounds. An identity codec is also available.
+and tensor contents. By default, top-k sparsification and 8-bit quantization
+cut update traffic to about a fifth, while error feedback carries outer-gradient
+compression error into later rounds. Exact float32 updates are also available.
 
 Each worker keeps its own model, and final weights can differ. Per-node logs
 record evaluation metrics, timing, and transfer behavior.

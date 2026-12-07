@@ -9,6 +9,35 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## Unreleased
+
+### Changed
+
+- NoLoCo updates are compressed by default: `NoLoCo.top_k_fraction` is now 0.45,
+  so each round sends the outer gradient's largest 45% of entries as int8 (the
+  rest carried over as error feedback) and slow weights as int8, about a fifth
+  of the exact size. Pass `NoLoCo(top_k_fraction=None)` for exact float32
+  updates. Plans written by `dromeus plan` are compressed too.
+
+### Fixed
+
+- Plans for models larger than 3 MiB of state (about 790k float32 parameters)
+  can now run. The default transport limits capped every artifact
+  at 8 MiB, so the initiator could not send the initial checkpoint and formation
+  failed with "could not deliver the initial checkpoint". Without `transport`,
+  `make_plan` and `dromeus plan` now size the limits to the model; explicit
+  `TransportLimits` too small for the model are refused when the plan is written.
+- Models on Apple's MPS device can be planned and trained. The model check read
+  MPS buffer handles as memory addresses and refused every model as
+  "overlapping model state".
+- A failed initial checkpoint delivery now names its cause.
+
+### Added
+
+- `examples/gpt_training.py`: a 10.9M-parameter byte-level GPT trained on
+  Project Gutenberg books, one author per node, scored on a shared public
+  holdout of every author. Runs on CUDA, MPS or the CPU.
+
 ## 0.4.0rc4 (2026-12-01)
 
 ### Added
