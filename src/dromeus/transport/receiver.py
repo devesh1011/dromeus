@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -101,10 +102,17 @@ class Receiver:
         # The newest incarnation seen from each sender. A node restarts only
         # after its previous process stopped, so older incarnations are stale.
         self._incarnations: dict[PublicKey, Incarnation] = {}
+        # When this node last accepted a message from each sender: a peer that
+        # sends anything, heartbeats included, is still running.
+        self._last_heard: dict[PublicKey, float] = {}
         self._future_round_messages: list[Envelope] = []
         self._future_round_transfer_by_sender: dict[PublicKey, MessageId] = {}
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
+
+    def last_heard(self, peer: PublicKey) -> float | None:
+        """`time.monotonic()` of the last message accepted from `peer`."""
+        return self._last_heard.get(peer)
 
     async def start(self) -> None:
         if self._task is None:
@@ -143,6 +151,8 @@ class Receiver:
             if should_route:
                 should_route = await self._route(envelope)
             self.stats.accepted_messages += 1
+            if envelope.message_type is MessageType.HEARTBEAT:
+                continue  # only liveness; not worth an event every few seconds
             emit_event(
                 "message_received",
                 run_id=envelope.run_id,
@@ -197,6 +207,9 @@ class Receiver:
         ):
             raise ReceiverError("unexpected algorithm id")
         self._observe_incarnation(envelope)
+        self._last_heard[envelope.sender_public_key] = time.monotonic()
+        if envelope.message_type is MessageType.HEARTBEAT:
+            return False  # liveness only: never routed, never replay-tracked
         tracked_round = (
             envelope.round_id
             if envelope.message_type in ROUND_TRACKED_TYPES

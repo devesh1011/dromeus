@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import math
+import itertools
+import time
 from pathlib import Path
 
 import numpy as np
@@ -124,6 +125,38 @@ class AXLPairTransport:
 
     async def broadcast_run_failed(self, failure: RunFailure) -> None:
         await self._failure_broadcaster.broadcast_run_failed(failure)
+
+    async def send_heartbeats(self) -> None:
+        """Tell every other member this node is still running, until cancelled.
+
+        A peer waiting for this node to finish its local steps keeps waiting
+        while heartbeats arrive, however slow the training is.
+        """
+        local_key = self._sender.local_public_key
+        peers = sorted(self._participant_keys - {local_key})
+        interval = self._transport_limits.retry_timeout_seconds
+        loop = asyncio.get_running_loop()
+        for count in itertools.count():
+            started = loop.time()
+            sends = [
+                asyncio.create_task(
+                    self._sender.send(
+                        peer,
+                        message_type=MessageType.HEARTBEAT,
+                        message_id=f"heartbeat-{local_key[:8]}-{count}",
+                        payload=b"",
+                        priority=Priority.CONTROL,
+                    )
+                )
+                for peer in peers
+            ]
+            if sends:
+                done, pending = await asyncio.wait(sends, timeout=interval)
+                for task in pending:
+                    task.cancel()  # an unreachable peer must not delay the rest
+                for task in done:
+                    task.exception()  # best effort: a lost heartbeat is harmless
+            await asyncio.sleep(max(0.0, interval - (loop.time() - started)))
 
     async def broadcast_consensus_sketch(
         self, *, round_id: RoundId, sketch: np.ndarray
@@ -343,9 +376,7 @@ class AXLPairTransport:
             message_id=f"update-ready-{round_id}",
             payload=PairCommitMessage(round_id=round_id, checksum=bundle_checksum),
             round_id=round_id,
-            exchange_timeout_seconds=(
-                self._transport_limits.transfer_lifetime_limit
-            ),
+            silence_limit_seconds=self._transport_limits.transfer_lifetime_limit,
         )
         message = decode_message(
             envelope.payload,
@@ -429,17 +460,18 @@ class AXLPairTransport:
         message_id: MessageId,
         payload: PairCommitMessage,
         round_id: RoundId,
-        exchange_timeout_seconds: float | None = None,
+        silence_limit_seconds: float | None = None,
     ) -> Envelope:
-        attempts = (
-            math.ceil(
-                exchange_timeout_seconds
-                / self._transport_limits.retry_timeout_seconds
-            )
-            if exchange_timeout_seconds is not None
-            else self._transport_limits.max_retries + 1
-        )
-        for attempt in range(attempts):
+        """Send a pair message until the peer's matching message arrives.
+
+        With `silence_limit_seconds`, keep trying while the peer is still
+        running: fail only once that long passes with no message at all from
+        it (a peer still training sends heartbeats). Otherwise give up after
+        the manifest's retries.
+        """
+        attempts = self._transport_limits.max_retries + 1
+        started = time.monotonic()
+        for attempt in itertools.count():
             await self._send_pair_message(
                 destination=destination,
                 message_type=message_type,
@@ -455,11 +487,18 @@ class AXLPairTransport:
                     timeout_seconds=self._transport_limits.retry_timeout_seconds,
                 )
             except PairCommitError as error:
-                if (
-                    not isinstance(error.__cause__, TimeoutError)
-                    or attempt + 1 >= attempts
-                ):
+                if not isinstance(error.__cause__, TimeoutError):
                     raise
+                if silence_limit_seconds is None:
+                    if attempt + 1 >= attempts:
+                        raise
+                    continue
+                heard = max(started, self._receiver.last_heard(destination) or 0.0)
+                if time.monotonic() - heard >= silence_limit_seconds:
+                    raise PairCommitError(
+                        f"peer {destination[:8]} sent nothing for "
+                        f"{silence_limit_seconds:g} s"
+                    ) from error
                 continue
             for _ in range(self._transport_limits.max_retries):
                 await self._send_pair_message(
@@ -470,7 +509,7 @@ class AXLPairTransport:
                     round_id=round_id,
                 )
             return envelope
-        raise PairCommitError("pair commit deadline exceeded")
+        raise AssertionError("unreachable")
 
     async def _receive_pair_message(
         self,

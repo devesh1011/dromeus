@@ -404,6 +404,7 @@ class NodeRuntime:
         self._failure = failure
         self._engine: GossipEngine | None = None
         self._consensus_telemetry: LiveConsensusTelemetry | None = None
+        self._heartbeats: asyncio.Task[None] | None = None
         self._consensus_completion_tasks: set[asyncio.Task[None]] = set()
         self._divergence_monitor: DivergenceMonitor | None = None
         self._local_public_key: str | None = None
@@ -713,6 +714,10 @@ class NodeRuntime:
             services = self._formation.services
             pair_transport = await self._create_pair_transport(
                 metadata_root=self._training.artifact_root / "bundle-metadata",
+            )
+            # Peers waiting on this node keep waiting while these arrive.
+            self._heartbeats = asyncio.create_task(
+                pair_transport.send_heartbeats(), name="dromeus-heartbeats"
             )
             formed_result = self._result
             assert formed_result is not None
@@ -1115,6 +1120,7 @@ class NodeRuntime:
 
     async def _cleanup(self) -> None:
         for cleanup in (
+            self._stop_heartbeats,
             self._stop_control_monitor,
             self._stop_consensus,
             self._stop_divergence,
@@ -1125,6 +1131,12 @@ class NodeRuntime:
                 await cleanup()
             except BaseException:
                 pass
+
+    async def _stop_heartbeats(self) -> None:
+        task, self._heartbeats = self._heartbeats, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _stop_event_delivery(self) -> None:
         if self._event_delivery is not None:

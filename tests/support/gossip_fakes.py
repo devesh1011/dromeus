@@ -304,6 +304,10 @@ class RejectingCommitTransport(StaticPairTransport):
 class StubPairReceiver:
     def __init__(self, envelope: Envelope) -> None:
         self._envelope = envelope
+        self.heartbeating = False  # the peer is alive but not yet ready
+
+    def last_heard(self, peer: str) -> float | None:
+        return time.monotonic() if self.heartbeating else None
 
     async def receive(
         self, channel: object, *, timeout_seconds: float
@@ -328,6 +332,7 @@ class DelayedPairReceiver(StubPairReceiver):
     ) -> Envelope:
         self.receive_count += 1
         if self.receive_count <= self.timeout_count:
+            await asyncio.sleep(timeout_seconds)
             raise TimeoutError
         return await super().receive(channel, timeout_seconds=timeout_seconds)
 

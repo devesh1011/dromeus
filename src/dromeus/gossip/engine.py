@@ -172,12 +172,12 @@ class GossipEngine:
             local_compute_seconds = time.perf_counter() - local_started
 
             peer_wait_started = time.perf_counter()
-            remote_digest = await self._with_pair_timeout(
-                self._transport.exchange_update_ready(
-                    peer=peer,
-                    round_id=round_id,
-                    bundle_checksum=materialized.digest,
-                )
+            # No round deadline here: a slow peer may take any time to finish
+            # its local steps. The transport fails once the peer goes silent.
+            remote_digest = await self._transport.exchange_update_ready(
+                peer=peer,
+                round_id=round_id,
+                bundle_checksum=materialized.digest,
             )
             peer_wait_seconds = time.perf_counter() - peer_wait_started
 

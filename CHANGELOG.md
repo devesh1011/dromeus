@@ -31,6 +31,13 @@ their formats.
   MPS buffer handles as memory addresses and refused every model as
   "overlapping model state".
 - A failed initial checkpoint delivery now names its cause.
+- A slow node no longer stops the run. A node waited for its peer to finish
+  training only as long as an update transfer may take, then failed with "pair
+  round deadline exceeded", so a machine whose local steps took longer than
+  that (25 s with the default limits) failed every run it joined. Nodes now
+  send a small `HEARTBEAT` to every other member every `retry_timeout_seconds`,
+  and a waiting node keeps waiting while its peer's heartbeats arrive. A peer
+  that sends nothing for the transfer lifetime still fails the round.
 
 ### Added
 

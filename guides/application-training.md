@@ -147,6 +147,13 @@ momentum and correction. Each committed round is recorded as a `round_metrics`
 evidence record with the training loss and any public evaluation metrics.
 Checkpoints are written under the node's `output_dir`.
 
+Nodes can train at different speeds. A node that finishes its local steps first
+waits for its peer, for as long as the peer is still running: every node tells
+the others it is alive every `retry_timeout_seconds` (5 s by default). A slow
+machine makes its rounds slower; it doesn't stop the run. A peer counts as gone
+only once nothing at all has arrived from it for the transport's transfer
+lifetime (25 s by default, more for large models).
+
 ## If a node fails
 
 If any node fails (its process is killed, its machine restarts, or it hits an

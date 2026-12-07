@@ -29,6 +29,7 @@ from dromeus.manifests.models import (
 )
 from dromeus.protocol.codec import encode_message
 from dromeus.protocol.models import (
+    Envelope,
     MessageType,
     PairCommitMessage,
     create_envelope,
@@ -269,3 +270,68 @@ def test_transport_cancellation_waits_for_active_bundle_validation(
             await task
 
     asyncio.run(run())
+
+
+def _ready_transport(
+    tmp_path: Path, receiver: DelayedPairReceiver
+) -> AXLPairTransport:
+    return AXLPairTransport(
+        sender=EnvelopeSender(
+            scheduler=cast(OutboundScheduler, StubPairSender()),
+            local_public_key="peer-0",
+            run_id="test-run",
+            manifest_hash="0" * 64,
+            algorithm_id="noloco",
+            transport_limits=TransportLimits(
+                max_payload_bytes=1024,
+                max_retries=1,
+                retry_timeout_seconds=0.01,
+                transfer_lifetime_seconds=0.05,
+            ),
+        ),
+        receiver=cast(Receiver, receiver),
+        transfer_manager=cast(TransferManager, object()),
+        metadata_root=tmp_path,
+    )
+
+
+def _ready_envelope() -> Envelope:
+    return create_envelope(
+        message_type=MessageType.UPDATE_READY,
+        message_id="update-ready-0",
+        run_id="test-run",
+        manifest_hash="0" * 64,
+        sender_public_key="peer-1",
+        algorithm_id="noloco",
+        round_id=0,
+        correlation_id="pair-round-0",
+        payload=encode_message(PairCommitMessage(round_id=0, checksum="1" * 64)),
+    )
+
+
+def test_update_ready_waits_for_a_slow_peer_that_is_still_running(
+    tmp_path: Path,
+) -> None:
+    # The peer needs 0.3 s, six times the silence limit, but keeps sending.
+    receiver = DelayedPairReceiver(_ready_envelope(), timeout_count=30)
+    receiver.heartbeating = True
+    transport = _ready_transport(tmp_path, receiver)
+    checksum = asyncio.run(
+        transport.exchange_update_ready(
+            peer="peer-1", round_id=0, bundle_checksum="2" * 64
+        )
+    )
+    assert checksum == "1" * 64
+    assert receiver.receive_count == 31
+
+
+def test_update_ready_gives_up_on_a_silent_peer(tmp_path: Path) -> None:
+    receiver = DelayedPairReceiver(_ready_envelope(), timeout_count=1000)
+    transport = _ready_transport(tmp_path, receiver)
+    with pytest.raises(PairCommitError, match="sent nothing for 0.05 s"):
+        asyncio.run(
+            transport.exchange_update_ready(
+                peer="peer-1", round_id=0, bundle_checksum="2" * 64
+            )
+        )
+    assert receiver.receive_count < 20

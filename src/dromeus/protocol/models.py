@@ -69,6 +69,7 @@ class MessageType(StrEnum):
     ROUND_COMMITTED = "ROUND_COMMITTED"
     CONSENSUS_SKETCH = "CONSENSUS_SKETCH"
     RESUME = "RESUME"
+    HEARTBEAT = "HEARTBEAT"
 
 
 class Envelope(DomainModel):

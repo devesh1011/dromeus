@@ -132,7 +132,13 @@ class PairTransport(Protocol):
         peer: PublicKey,
         round_id: RoundId,
         bundle_checksum: str,
-    ) -> str: ...
+    ) -> str:
+        """Wait for the peer's update digest for this round.
+
+        The engine sets no deadline: the peer may still be training. The
+        transport must fail once the peer is presumed gone.
+        """
+        ...
 
     async def exchange_round_committed(
         self,

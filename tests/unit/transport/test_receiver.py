@@ -123,6 +123,7 @@ async def _send(
         MessageType.RESUME: encode_message(
             ResumeMessage(confirmed_round=round_id - 1, prepared_round=round_id)
         ),
+        MessageType.HEARTBEAT: b"",
     }
     await sender.send(
         "local",
@@ -710,6 +711,29 @@ def test_buffered_future_round_message_is_dropped_once_its_sender_restarts() -> 
             with pytest.raises(TimeoutError):
                 await receiver.receive(MessageChannel.PAIR_COMMIT, timeout_seconds=0.05)
             assert _rejections(sink) == []
+        finally:
+            await _cleanup(receiver)
+
+    asyncio.run(run())
+
+
+def test_a_heartbeat_marks_its_sender_alive_and_goes_nowhere() -> None:
+    async def run() -> None:
+        receiver, inbound, senders, sink = _setup(world_size=4)
+        await receiver.start()
+        try:
+            assert receiver.last_heard("peer-0") is None
+            for count in range(3):  # each heartbeat has its own message id
+                await _send(senders[0], MessageType.HEARTBEAT, f"heartbeat-{count}")
+            await inbound.wait_for_received(3)
+            await asyncio.sleep(0.05)
+            assert receiver.last_heard("peer-0") is not None
+            assert receiver.last_heard("peer-1") is None
+            assert receiver.stats.rejected_messages == 0
+            assert not any(r["event"] == "message_received" for r in sink.records)
+            for channel in MessageChannel:
+                with pytest.raises(TimeoutError):
+                    await receiver.receive(channel, timeout_seconds=0.01)
         finally:
             await _cleanup(receiver)
 
