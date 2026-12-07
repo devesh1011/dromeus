@@ -206,6 +206,15 @@ class DivergentPairTransport(InMemoryPairTransport):
 
 
 class HangingPairTransport(InMemoryPairTransport):
+    async def exchange_update_ready(
+        self,
+        *,
+        peer: str,
+        round_id: int,
+        bundle_checksum: str,
+    ) -> str:
+        return bundle_checksum
+
     async def exchange_update(
         self,
         *,
