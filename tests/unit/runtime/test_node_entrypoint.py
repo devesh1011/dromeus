@@ -458,14 +458,14 @@ def test_node_resumes_the_unfinished_run_in_its_output_dir(
     )
 
     assert captured["formation"] == ResumeFormation(timeout_seconds=42)
-    assert result.committed_rounds == manifest.round_count
+    assert result.committed_rounds == manifest.num_rounds
     records = [
         json.loads(line)
         for line in event_log_path(tmp_path / "run").read_text().splitlines()
     ]
     complete = [record for record in records if record["event"] == "node_complete"]
     assert [record["committed_rounds"] for record in complete] == [
-        manifest.round_count
+        manifest.num_rounds
     ]
 
 
@@ -536,9 +536,9 @@ def test_node_run_hands_progress_to_on_progress_before_returning(
 
     assert seen == [
         NodeStarted(
-            run_id=draft.run_id, role="participant", num_rounds=draft.round_count
+            run_id=draft.run_id, role="participant", num_rounds=draft.num_rounds
         ),
-        RunCompleted(committed_rounds=manifest.round_count),
+        RunCompleted(committed_rounds=manifest.num_rounds),
     ]
 
 

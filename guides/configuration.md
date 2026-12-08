@@ -53,9 +53,9 @@ map to the plan like this:
 | `make_plan` argument | Plan field | Notes |
 | --- | --- | --- |
 | `run_id` | `run_id` | Use a new ID for every run |
-| `num_nodes` | `expected_participant_count` | 4 to 16; with an odd count, one node sits out each round in turn |
-| `num_rounds` | `round_count` | |
-| `steps_per_round` | `local_steps`, `algorithm_config.inner_steps` | Optimizer steps per round |
+| `num_nodes` | `num_nodes` | 4 to 16; with an odd count, one node sits out each round in turn |
+| `num_rounds` | `num_rounds` | |
+| `steps_per_round` | `steps_per_round`, `algorithm_config.inner_steps` | Optimizer steps per round |
 | `axl_version` | `environment.axl_version` | The AXL build the group pins; defaults to the bundled AXL commit |
 | `noloco` | `algorithm_config`, `artifact_codecs` | Updates are compressed by default (`top_k_fraction=0.45`, int8); `None` sends exact values |
 | `privacy` | `privacy`, `training.sampling` | Private runs use Poisson sampling |

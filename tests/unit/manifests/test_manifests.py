@@ -25,7 +25,7 @@ from dromeus.manifests.models import (
 )
 
 GOLDEN = TESTS_ROOT / "golden" / "sealed_manifest.json"
-GOLDEN_HASH = "8dec8cd1df510991029998684bca0db6f17d84676fb490460db45175a301a719"
+GOLDEN_HASH = "fa29bbff0779de0a852717d2dde8669010f6d89070d1c09cf2e9c1cad8ad525d"
 SEALED_FIELDS = (
     "draft_hash",
     "participants",
@@ -71,7 +71,7 @@ def _participants(count: int) -> list[dict[str, Any]]:
 def _membership_manifest_data(participant_count: int) -> dict[str, Any]:
     """Sealed manifest data for one fixed group size, with a recomputed draft hash."""
     data = manifest_data()
-    data["expected_participant_count"] = participant_count
+    data["num_nodes"] = participant_count
     data["participants"] = _participants(participant_count)
     data["draft_hash"] = canonical_hash(
         DraftRunSpec.model_validate(_draft_fields(data))
@@ -141,16 +141,16 @@ def test_manifest_supports_deterministic_even_membership(
     participant_count: int,
 ) -> None:
     expected_hashes = {
-        4: "8dec8cd1df510991029998684bca0db6f17d84676fb490460db45175a301a719",
-        8: "b36dbed812f70991bf5d6161414f471b8c9dd8182a246f8b978769d607c0b264",
-        16: "1ff488f0c3dfc7f258a125172c183bfd20716ac54c6f1b2dacdda1cc7348f34e",
+        4: "fa29bbff0779de0a852717d2dde8669010f6d89070d1c09cf2e9c1cad8ad525d",
+        8: "10a4c90276fbfb129d76f4354d8a6cd39b5b667e299a9697e873b7b87c3c314a",
+        16: "bf1f58ee1d26a04b6c8a5b50efe16d306821f26cfa6c08b388ea2b7b5bde30d1",
     }
     first = SealedManifest.model_validate(_membership_manifest_data(participant_count))
     second = SealedManifest.model_validate(_membership_manifest_data(participant_count))
 
-    assert first.manifest_version == 7
+    assert first.manifest_version == 8
     assert len(first.participants) == participant_count
-    assert first.participant_count == participant_count
+    assert first.num_nodes == participant_count
     assert first.participants == second.participants
     assert (
         canonical_hash(first)
@@ -166,7 +166,7 @@ def test_manifest_supports_odd_membership(participant_count: int) -> None:
         _membership_manifest_data(participant_count)
     )
 
-    assert manifest.participant_count == participant_count
+    assert manifest.num_nodes == participant_count
 
 
 def test_manifest_rejects_membership_that_does_not_match_the_draft() -> None:
@@ -177,22 +177,45 @@ def test_manifest_rejects_membership_that_does_not_match_the_draft() -> None:
         SealedManifest.model_validate(data)
 
 
-@pytest.mark.parametrize("version", [3, 4, 5, 6])
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7])
 def test_retired_manifest_versions_are_rejected(version: int) -> None:
     data = manifest_data()
     data["manifest_version"] = version
 
-    with pytest.raises(ValidationError, match="Input should be 7"):
+    with pytest.raises(ValidationError, match="Input should be 8"):
         DraftRunSpec.model_validate(data)
-    with pytest.raises(PlanError, match="Input should be 7"):
+    with pytest.raises(PlanError, match=f"plan format {version} is from another"):
         parse_draft_yaml(json.dumps(data))
-    with pytest.raises(ValidationError, match="Input should be 7"):
+    with pytest.raises(ValidationError, match="Input should be 8"):
         parse_sealed_json(json.dumps(data))
+
+
+def test_a_plan_in_the_previous_format_gets_one_message() -> None:
+    plan = {
+        key: value
+        for key, value in manifest_data().items()
+        if key not in SEALED_FIELDS
+        and key not in {"num_nodes", "num_rounds", "steps_per_round"}
+    }
+    plan.update(
+        manifest_version=7,
+        expected_participant_count=4,
+        round_count=100,
+        local_steps=5,
+    )
+
+    with pytest.raises(PlanError) as raised:
+        parse_draft_yaml(json.dumps(plan))
+
+    assert str(raised.value) == (
+        "invalid plan: plan format 7 is from another Dromeus release; this "
+        "release reads format 8. Write the plan again with this release."
+    )
 
 
 @pytest.mark.parametrize(
     ("field", "version"),
-    [("protocol_version", 2), ("manifest_version", 8)],
+    [("protocol_version", 2), ("manifest_version", 9)],
 )
 def test_unknown_versions_are_rejected(field: str, version: int) -> None:
     data = manifest_data()
@@ -218,11 +241,11 @@ def test_noloco_config_rejects_out_of_contract_values(field: str, value: float) 
         SealedManifest.model_validate(data)
 
 
-def test_noloco_local_steps_must_match_inner_steps() -> None:
+def test_noloco_steps_per_round_must_match_inner_steps() -> None:
     data = manifest_data()
     data["algorithm_config"]["inner_steps"] = 49
 
-    with pytest.raises(ValidationError, match="local steps must match NoLoCo"):
+    with pytest.raises(ValidationError, match="steps per round must match NoLoCo"):
         SealedManifest.model_validate(data)
 
 

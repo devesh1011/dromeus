@@ -14,7 +14,7 @@ def manifest_data() -> dict[str, Any]:
     zero = "0" * 64
     one = "1" * 64
     data: dict[str, Any] = {
-        "manifest_version": 7,
+        "manifest_version": 8,
         "protocol_version": 1,
         "run_id": "run-001",
         "algorithm_id": "noloco",
@@ -25,7 +25,7 @@ def manifest_data() -> dict[str, Any]:
             "task_id": "sample-task",
             "definition_hash": one,
         },
-        "expected_participant_count": 4,
+        "num_nodes": 4,
         "environment": {
             "dromeus_version": "0.1.0",
             "protocol_version": 1,
@@ -33,8 +33,8 @@ def manifest_data() -> dict[str, Any]:
             "axl_version": "1.0.0",
             "model_definition_hash": zero,
         },
-        "local_steps": 5,
-        "round_count": 100,
+        "steps_per_round": 5,
+        "num_rounds": 100,
         "peer_scheduler_seed": 8,
         "codec_id": "safetensors",
         "transport": {
@@ -99,7 +99,7 @@ def sealed_for(draft: DraftRunSpec) -> SealedManifest:
         draft_hash=canonical_hash(draft),
         participants=[
             {"public_key": f"peer-{index}", "node_index": index}
-            for index in range(draft.expected_participant_count)
+            for index in range(draft.num_nodes)
         ],
         initial_checkpoint_hash=manifest_data()["initial_checkpoint_hash"],
         tensor_schema=manifest_data()["tensor_schema"],

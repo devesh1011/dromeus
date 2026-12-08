@@ -94,7 +94,7 @@ def create_invitation(
         run_id=draft.run_id,
         initiator_public_key=initiator_public_key,
         draft_hash=canonical_hash(draft),
-        expected_participant_count=draft.participant_count,
+        expected_participant_count=draft.num_nodes,
         enrollment_expires_at=enrollment_expires_at,
     )
 
@@ -106,7 +106,7 @@ def seal_manifest(
     initial_checkpoint_hash: Sha256,
     tensor_schema: TensorSchema,
 ) -> SealedManifest:
-    expected_count = draft.participant_count
+    expected_count = draft.num_nodes
     if len(participant_keys) != expected_count:
         raise FormationError("participant key count does not match declared membership")
     ordered_keys = tuple(sorted(participant_keys))
@@ -236,7 +236,7 @@ class FormationProtocol:
             enrollment_expires_at=enrollment_expires_at,
         )
         participant_keys = {local_key}
-        participant_count = self._draft.participant_count
+        participant_count = self._draft.num_nodes
         while len(participant_keys) < participant_count:
             envelope = await self._next_join(
                 enrollment_expires_at, joined=len(participant_keys)
@@ -392,7 +392,7 @@ class FormationProtocol:
             and invitation.enrollment_expires_at <= datetime.now(UTC)
         ):
             raise FormationError("invitation has expired")
-        if invitation.expected_participant_count != self._draft.participant_count:
+        if invitation.expected_participant_count != self._draft.num_nodes:
             raise FormationError("invitation participant count does not match plan")
         local_key = await self._transport.local_public_key()
         emit_event(
@@ -829,7 +829,7 @@ class FormationProtocol:
         remaining = (enrollment_expires_at - datetime.now(UTC)).total_seconds()
         closed = (
             f"joining closed at {enrollment_expires_at.isoformat()} with "
-            f"{joined} of {self._draft.participant_count} participants joined"
+            f"{joined} of {self._draft.num_nodes} participants joined"
         )
         if remaining <= 0:
             self._fail_formation(closed)
@@ -860,7 +860,7 @@ class FormationProtocol:
         )
         transfer_budget = (
             self._transport_limits.transfer_lifetime_limit
-            * self._draft.participant_count
+            * self._draft.num_nodes
         )
         return max(retry_budget, transfer_budget)
 

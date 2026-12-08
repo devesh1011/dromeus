@@ -259,7 +259,7 @@ async def _test_runtime_runs_training_after_in_memory_formation(
         "tensor_schema",
     ):
         del draft_data[field]
-    draft_data["round_count"] = 2
+    draft_data["num_rounds"] = 2
     draft_data["transport"]["max_retries"] = 1
     draft_data["transport"]["retry_timeout_seconds"] = 0.05
     draft = DraftRunSpec.model_validate(draft_data)

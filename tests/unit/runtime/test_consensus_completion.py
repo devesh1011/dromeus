@@ -43,7 +43,7 @@ def test_run_waits_collective_final_receipts_before_terminal_and_transport_clean
             "tensor_schema",
         ):
             del data[name]
-        data.update(round_count=1)
+        data.update(num_rounds=1)
         data["transport"].update(max_retries=1, retry_timeout_seconds=0.05)
         draft = DraftRunSpec.model_validate(data)
         network = InMemoryNetwork()

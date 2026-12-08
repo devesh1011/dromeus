@@ -69,7 +69,7 @@ def test_sealing_assigns_deterministic_indices_for_eight_members() -> None:
         "tensor_schema",
     ):
         del draft_data[field]
-    draft_data.update(expected_participant_count=8)
+    draft_data.update(num_nodes=8)
     draft = DraftRunSpec.model_validate(draft_data)
     keys = {f"peer-{index}" for index in range(8)}
 
@@ -177,7 +177,7 @@ async def _test_in_memory_transport_and_eight_member_formation(
         "tensor_schema",
     ):
         del draft_data[field]
-    draft_data.update(expected_participant_count=8)
+    draft_data.update(num_nodes=8)
     draft_data["transport"].update(max_retries=1, retry_timeout_seconds=0.05)
     draft = DraftRunSpec.model_validate(draft_data)
     network = InMemoryNetwork()
@@ -337,7 +337,7 @@ def test_initiator_refuses_to_wait_past_the_enrollment_window(tmp_path: Path) ->
     from datetime import UTC, datetime, timedelta
 
     manifest, draft = _small_draft()
-    assert draft.participant_count > 2
+    assert draft.num_nodes > 2
     nodes = _runtimes(tmp_path, manifest, draft, 2)
     checkpoint = tmp_path / "checkpoint.safetensors"
     write_checkpoint(checkpoint)
@@ -353,7 +353,7 @@ def test_initiator_refuses_to_wait_past_the_enrollment_window(tmp_path: Path) ->
         try:
             with pytest.raises(
                 FormationError,
-                match=f"joining closed .* with 2 of {draft.participant_count}",
+                match=f"joining closed .* with 2 of {draft.num_nodes}",
             ):
                 await asyncio.wait_for(
                     nodes[0].initiate(
@@ -374,7 +374,7 @@ def test_full_group_forms_inside_the_enrollment_window(tmp_path: Path) -> None:
     from datetime import UTC, datetime, timedelta
 
     manifest, draft = _small_draft()
-    nodes = _runtimes(tmp_path, manifest, draft, draft.participant_count)
+    nodes = _runtimes(tmp_path, manifest, draft, draft.num_nodes)
     checkpoint = tmp_path / "checkpoint.safetensors"
     write_checkpoint(checkpoint)
     expires_at = datetime.now(UTC) + timedelta(seconds=30)
@@ -463,7 +463,7 @@ async def _form_with_losses(tmp_path: Path, lose: set[MessageType]) -> None:
     network = InMemoryNetwork()
     transports = [
         _LosingFirstTransport(network=network, public_key=f"peer-{index}", lose=lose)
-        for index in range(draft.participant_count)
+        for index in range(draft.num_nodes)
     ]
     nodes = [
         NodeRuntime(
@@ -538,7 +538,7 @@ async def _form_with_a_slow_last_checkpoint(tmp_path: Path) -> None:
     draft_data = manifest.model_dump(mode="python")
     for field in ("draft_hash", "participants", "initial_checkpoint_hash", "tensor_schema"):
         del draft_data[field]
-    draft_data.update(expected_participant_count=8)
+    draft_data.update(num_nodes=8)
     # Fast READY resends against a slow last checkpoint, with room for that
     # checkpoint inside the formation deadline.
     draft_data["transport"].update(

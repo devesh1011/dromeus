@@ -22,6 +22,7 @@ from safetensors.numpy import (
 
 from dromeus.errors import PlanError
 from dromeus.manifests.models import (
+    MANIFEST_VERSION,
     DraftRunSpec,
     OpaqueUpdateBundleMetadata,
     SealedManifest,
@@ -129,14 +130,29 @@ def parse_bundle_metadata(path: Path) -> OpaqueUpdateBundleMetadata:
 def parse_draft_yaml(source: str | bytes | Path) -> DraftRunSpec:
     """Parse and validate a plan from YAML text or a file path.
 
-    Raises `PlanError` for malformed YAML or invalid plan fields.
+    Raises `PlanError` for malformed YAML, a plan written in another release's
+    format, or invalid plan fields.
     """
     text = source.read_text() if isinstance(source, Path) else source
     where = f"invalid plan {source}" if isinstance(source, Path) else "invalid plan"
     try:
-        return DraftRunSpec.model_validate(yaml.safe_load(text))
+        values = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise PlanError(f"{where}: {error}") from error
+    version = (
+        cast(dict[str, object], values).get("manifest_version")
+        if isinstance(values, dict)
+        else None
+    )
+    if isinstance(version, int) and version != MANIFEST_VERSION:
+        # Its field errors would only list the format's differences.
+        raise PlanError(
+            f"{where}: plan format {version} is from another Dromeus release; "
+            f"this release reads format {MANIFEST_VERSION}. Write the plan again "
+            "with this release."
+        )
+    try:
+        return DraftRunSpec.model_validate(values)
     except ValidationError as error:
         raise PlanError(f"{where}: {_field_errors(error)}") from error
 

@@ -1,4 +1,4 @@
-manifest_version: 7
+manifest_version: 8
 protocol_version: 1
 run_id: custom-regression
 algorithm_id: noloco
@@ -9,15 +9,15 @@ dataset:
   task_id: application
   definition_hash: 5d90a065ea365b3373839b825a568abd17abb36b44199e61caf6832f885dd205
   objective: equal-node
-expected_participant_count: 4
+num_nodes: 4
 environment:
   dromeus_version: 0.4.0rc6
   protocol_version: 1
   pytorch_version: 2.13.0
   axl_version: 628e28ace077f26dfe8d0259009b357216a9d8d4
   model_definition_hash: 39a4087a94645f5e821fca72ccb9c92c209501f67dc75a10290f68513b385f60
-local_steps: 10
-round_count: 20
+steps_per_round: 10
+num_rounds: 20
 peer_scheduler_seed: 0
 codec_id: safetensors
 transport:

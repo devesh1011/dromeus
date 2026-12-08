@@ -792,7 +792,7 @@ class NodeRuntime:
             )
             self._engine = GossipEngine(
                 local_public_key=local_key,
-                round_count=self._result.manifest.round_count,
+                round_count=self._result.manifest.num_rounds,
                 scheduler=PeerScheduler(
                     self._result.manifest.participants,
                     seed=self._result.manifest.peer_scheduler_seed,
@@ -821,7 +821,7 @@ class NodeRuntime:
                     asyncio.to_thread(
                         self._training.run_store.record_terminal,
                         "complete",
-                        {"committed_rounds": self._result.manifest.round_count},
+                        {"committed_rounds": self._result.manifest.num_rounds},
                     )
                 )
                 try:

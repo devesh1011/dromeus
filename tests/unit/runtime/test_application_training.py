@@ -64,7 +64,7 @@ class LocalRegression:
             dataset=local.dataset,
             specification=draft.training,
             local_data_identity=local.dataset_id,
-            max_logical_steps=draft.local_steps * draft.round_count,
+            max_logical_steps=draft.steps_per_round * draft.num_rounds,
             research_seed=0,
             max_physical_batch_size=local.micro_batch_size,
         )
@@ -425,7 +425,7 @@ def _formed_application(
     return FormationResult(manifest, canonical_hash(manifest), initial.path)
 
 
-@pytest.mark.parametrize("change", ["beta", "round_count"])
+@pytest.mark.parametrize("change", ["beta", "num_rounds"])
 def test_actual_sealed_policy_is_checked_before_ready_and_build(
     tmp_path: Path, change: str
 ) -> None:
@@ -437,7 +437,7 @@ def test_actual_sealed_policy_is_checked_before_ready_and_build(
     if change == "beta":
         value["algorithm_config"]["beta"] = 0.9
     else:
-        value["round_count"] += 1
+        value["num_rounds"] += 1
     changed = SealedManifest.model_validate(value)
     with pytest.raises(ReadyValidationError, match="plan"):
         validate_ready(
@@ -475,7 +475,7 @@ def test_application_checkpoint_rejects_different_outer_policy(
     if change in ("alpha", "beta", "gamma"):
         value["algorithm_config"][change] += 0.1
     elif change == "inner_steps":
-        value["local_steps"] += 1
+        value["steps_per_round"] += 1
         value["algorithm_config"]["inner_steps"] += 1
     elif change == "codec":
         value["artifact_codecs"] = application_draft().artifact_codecs

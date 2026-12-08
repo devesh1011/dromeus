@@ -45,7 +45,7 @@ def _draft(participant_count: int = 4) -> DraftRunSpec:
     data = manifest_data()
     for field in SEALED_FIELDS:
         del data[field]
-    data["expected_participant_count"] = participant_count
+    data["num_nodes"] = participant_count
     return DraftRunSpec.model_validate(data)
 
 
@@ -70,11 +70,11 @@ def test_task_and_explicit_membership_round_trip(participant_count: int) -> None
 
     assert parse_draft_yaml(canonical_json(draft)) == draft
     assert parse_sealed_json(canonical_json(manifest)) == manifest
-    assert manifest.manifest_version == 7
+    assert manifest.manifest_version == 8
     assert manifest.protocol_version == 1
-    assert draft.participant_count == manifest.participant_count == participant_count
+    assert draft.num_nodes == manifest.num_nodes == participant_count
     assert invitation.expected_participant_count == participant_count
-    assert manifest.expected_participant_count == participant_count
+    assert manifest.num_nodes == participant_count
     assert manifest.draft_hash == canonical_hash(draft)
     assert [member.public_key for member in manifest.participants] == sorted(
         f"peer-{index}" for index in range(participant_count)
@@ -89,10 +89,10 @@ def test_task_and_explicit_membership_round_trip(participant_count: int) -> None
 def test_canonical_identity_remains_frozen() -> None:
     """Catch added defaults or encoding changes before extending M3 manifests."""
     assert canonical_hash(_draft()) == (
-        "e651d6eef9e18a16a311da785706adc6706cfceb1718f0f901b74545c46e1737"
+        "2ee144f7049526edf8edaf5c52a7fff08d088cb333f7cc38e599183fc87161ba"
     )
     assert canonical_hash(_manifest()) == (
-        "8dec8cd1df510991029998684bca0db6f17d84676fb490460db45175a301a719"
+        "fa29bbff0779de0a852717d2dde8669010f6d89070d1c09cf2e9c1cad8ad525d"
     )
 
 
@@ -104,19 +104,19 @@ def test_invalid_fixed_group_sizes_are_rejected(participant_count: int) -> None:
 
 @pytest.mark.parametrize("participant_count", [4, 5, 7, 15, 16])
 def test_even_and_odd_group_sizes_are_accepted(participant_count: int) -> None:
-    assert _draft(participant_count).expected_participant_count == participant_count
+    assert _draft(participant_count).num_nodes == participant_count
 
 
-def test_expected_participant_count_is_required_and_canonical() -> None:
+def test_num_nodes_is_required_and_canonical() -> None:
     data = manifest_data()
     for field in SEALED_FIELDS:
         del data[field]
-    del data["expected_participant_count"]
-    with pytest.raises(ValidationError, match="expected_participant_count"):
+    del data["num_nodes"]
+    with pytest.raises(ValidationError, match="num_nodes"):
         DraftRunSpec.model_validate(data)
 
     manifest = SealedManifest.model_validate(manifest_data())
-    assert b'"expected_participant_count":4' in canonical_json(manifest)
+    assert b'"num_nodes":4' in canonical_json(manifest)
 
 
 @pytest.mark.parametrize("explicit_none", [False, True])
@@ -305,8 +305,8 @@ async def _form_local_group(
             results = await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
             assert len({result.manifest_hash for result in results}) == 1
             for result in results:
-                assert result.manifest.participant_count == participant_count
-                assert result.manifest.manifest_version == 7
+                assert result.manifest.num_nodes == participant_count
+                assert result.manifest.manifest_version == 8
                 assert result.checkpoint_path.read_bytes() == checkpoint.read_bytes()
             assert all(
                 MessageType.READY in transport.sent_types

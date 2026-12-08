@@ -181,8 +181,8 @@ def _check_plan(plan_path: Path) -> tuple[Finding, DraftRunSpec | None]:
     except (DromeusError, ValueError, yaml.YAMLError) as error:
         return Finding("plan", Status.FAIL, one_line(str(error)), PLAN_FIX), None
     detail = (
-        f"run {draft.run_id}: {draft.participant_count} participants, "
-        f"{draft.round_count} rounds"
+        f"run {draft.run_id}: {draft.num_nodes} participants, "
+        f"{draft.num_rounds} rounds"
     )
     return Finding("plan", Status.OK, detail), draft
 
@@ -233,7 +233,7 @@ def _check_resume(config: NodeConfig, draft: DraftRunSpec) -> tuple[Finding, boo
         return Finding("resume", Status.OK, "no earlier run; starts a new run"), False
     detail = (
         f"resumes run {manifest.run_id} after round {state.committed_round} "
-        f"of {manifest.round_count}; every member must restart"
+        f"of {manifest.num_rounds}; every member must restart"
         if state.committed_round >= 0
         else f"resumes run {manifest.run_id} from round 0; every member must restart"
     )

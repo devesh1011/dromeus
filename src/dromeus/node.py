@@ -169,7 +169,7 @@ class Node:
         return RunResult(
             run_id=result.formation.manifest.run_id,
             manifest_hash=result.formation.manifest_hash,
-            committed_rounds=result.formation.manifest.round_count,
+            committed_rounds=result.formation.manifest.num_rounds,
         )
 
 
@@ -318,7 +318,7 @@ async def _run_node(
             manifest_hash=result.formation.manifest_hash,
             node_id=local_key,
             sink=event_sink,
-            committed_rounds=result.formation.manifest.round_count,
+            committed_rounds=result.formation.manifest.num_rounds,
         )
 
     return await runtime.run_to_completion(
@@ -346,7 +346,7 @@ def _prepare_node_start(
         run_id=draft.run_id,
         sink=event_sink,
         role=config.role,
-        num_rounds=draft.round_count,
+        num_rounds=draft.num_rounds,
         pytorch_build=torch.__version__,  # drafts pin the release, not the build
     )
     return draft, event_sink

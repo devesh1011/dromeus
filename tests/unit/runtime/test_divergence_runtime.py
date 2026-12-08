@@ -73,7 +73,7 @@ def test_warning_delivery_never_stops_four_runtime_nodes(
             mode="python", include=set(DraftRunSpec.model_fields)
         )
         values.update(
-            round_count=8,
+            num_rounds=8,
             divergence_detection=dict(
                 threshold_set_id="runtime-synthetic-v1",
                 warmup_rounds=0,

@@ -107,8 +107,8 @@ def _draft() -> DraftRunSpec:
         "tensor_schema",
     ):
         del data[field]
-    data["expected_participant_count"] = NODES
-    data["round_count"] = ROUNDS
+    data["num_nodes"] = NODES
+    data["num_rounds"] = ROUNDS
     # All five nodes share one process, so a loaded CI runner can stall any of
     # them for a tenth of a second. Each transfer attempt gets half a second and
     # a few retries, and a pair round (training, run-store writes, exchange)

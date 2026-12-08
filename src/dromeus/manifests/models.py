@@ -38,7 +38,7 @@ from dromeus.protocol.models import (
 )
 from dromeus.protocol.version import PROTOCOL_VERSION
 
-MANIFEST_VERSION = 7
+MANIFEST_VERSION = 8
 MIN_PARTICIPANT_COUNT = 4
 MAX_PARTICIPANT_COUNT = 16
 NOLOCO_ALGORITHM_ID = "noloco"
@@ -531,19 +531,17 @@ class PrivacyReservation(DomainModel):
 class DraftRunSpec(DomainModel):
     """Shared run definition every participant must agree on before formation."""
 
-    manifest_version: Literal[7] = MANIFEST_VERSION
+    manifest_version: Literal[8] = MANIFEST_VERSION
     protocol_version: Literal[1] = PROTOCOL_VERSION
     run_id: RunId
     algorithm_id: AlgorithmId = NOLOCO_ALGORITHM_ID
     model_id: Identifier
     model_definition_hash: Sha256
     dataset: ApplicationTaskContract
-    expected_participant_count: Annotated[
-        int, Field(ge=MIN_PARTICIPANT_COUNT, le=MAX_PARTICIPANT_COUNT)
-    ]
+    num_nodes: Annotated[int, Field(ge=MIN_PARTICIPANT_COUNT, le=MAX_PARTICIPANT_COUNT)]
     environment: EnvironmentFingerprint
-    local_steps: Annotated[int, Field(gt=0)]
-    round_count: Annotated[int, Field(gt=0)]
+    steps_per_round: Annotated[int, Field(gt=0)]
+    num_rounds: Annotated[int, Field(gt=0)]
     peer_scheduler_seed: int
     codec_id: Literal["safetensors"]
     transport: TransportLimits
@@ -555,13 +553,9 @@ class DraftRunSpec(DomainModel):
     privacy: PrivacyPolicy | None = None
     divergence_detection: DivergencePolicy | None = None
 
-    @property
-    def participant_count(self) -> int:
-        return self.expected_participant_count
-
     @model_validator(mode="after")
     def valid_manifest(self) -> Self:
-        validate_participant_count(self.expected_participant_count)
+        validate_participant_count(self.num_nodes)
         if self.algorithm_id != NOLOCO_ALGORITHM_ID:
             raise ValueError("manifest requires the noloco algorithm")
         if self.environment.model_definition_hash != self.model_definition_hash:
@@ -571,10 +565,12 @@ class DraftRunSpec(DomainModel):
         if self.privacy is not None:
             if self.training.sampling != "poisson":
                 raise ValueError("private tasks require Poisson sampling")
-            if self.privacy.max_logical_steps != self.local_steps * self.round_count:
-                raise ValueError("privacy horizon must match local steps and rounds")
-        if self.local_steps != self.algorithm_config.inner_steps:
-            raise ValueError("local steps must match NoLoCo inner steps")
+            if self.privacy.max_logical_steps != self.steps_per_round * self.num_rounds:
+                raise ValueError(
+                    "privacy horizon must match steps_per_round x num_rounds"
+                )
+        if self.steps_per_round != self.algorithm_config.inner_steps:
+            raise ValueError("steps per round must match NoLoCo inner steps")
         names = [codec.artifact_name for codec in self.artifact_codecs]
         if len(names) != len(set(names)) or set(names) != {
             "outer_gradient",
@@ -645,10 +641,8 @@ class SealedManifest(DraftRunSpec):
                 "participant node indices must be exactly 0 through "
                 f"{participant_count - 1}"
             )
-        if self.participant_count != participant_count:
-            raise ValueError(
-                "declared participant count must match sealed participant count"
-            )
+        if self.num_nodes != participant_count:
+            raise ValueError("num_nodes must match the sealed participant count")
         return self
 
 

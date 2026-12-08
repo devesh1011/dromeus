@@ -142,5 +142,5 @@ def test_task_semantics_are_hash_bound(field: str, value: JsonValue) -> None:
 def test_canonical_identities_are_pinned() -> None:
     assert (
         canonical_hash(task_draft())
-        == "bebfc36e5bfcda2156f249bb7849760c53b8022ab1235f01b89a1a81dc34e11e"
+        == "527492a7b975ad47ef1da7e498e770603b394dd72725ca95769728a9d18b81de"
     )

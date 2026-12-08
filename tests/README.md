@@ -13,7 +13,7 @@ lint, strict types and the test suite. Run one area with, for example,
 | Directory | Responsibility |
 | --- | --- |
 | `unit/algorithms` | NoLoCo outer update, update bundles, codec contracts and compression |
-| `unit/manifests` | Manifest v7 contract, canonical identity, task/privacy/divergence policies |
+| `unit/manifests` | Manifest v8 contract, canonical identity, task/privacy/divergence policies |
 | `unit/membership` | Formation and readiness with deterministic in-memory transport |
 | `unit/runtime` | Node lifecycle, application and task preparation, private preflight |
 | `unit/training` | Task trainers (ordinary and private), optimizers, private model checks |
