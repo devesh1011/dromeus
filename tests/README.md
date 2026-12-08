@@ -22,7 +22,7 @@ lint, strict types and the test suite. Run one area with, for example,
 | `unit/protocol` | Envelope validation and the frozen wire contract |
 | `unit/persistence` | Run store, archives, durable writes and the privacy ledger |
 | `unit/telemetry` | Events, metrics, evidence records, consensus sketches, divergence detection |
-| `integration` | Opt-in tests that start real local AXL processes |
+| `integration` | Tests that start real local AXL processes |
 | `support` | Shared fakes, fixtures, the local AXL harness and stable paths |
 | `golden` | Frozen manifest and protocol bytes, and the independent NoLoCo reference step |
 
@@ -52,6 +52,10 @@ four local AXL nodes from the AXL bundled with Dromeus (`dromeus-axl`), so they 
 normal gate on Linux x86_64/aarch64 and Apple-silicon macOS. Elsewhere they skip
 unless `DROMEUS_AXL_BINARY` names an AXL binary, which also overrides the bundled
 one. A skip is not evidence that the deployment path was exercised.
+
+`./scripts/verify` runs the unit tests in parallel (`pytest -n auto`) and the
+integration tests one at a time, since they start real AXL nodes and the
+quickstart test uses fixed ports.
 
 `integration/test_quickstart.py` runs every bash block of
 `guides/quickstart.md` after the install block, unchanged, on the guide's fixed

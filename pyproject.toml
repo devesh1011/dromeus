@@ -66,6 +66,7 @@ explicit = true
 dev = [
   "pyright>=1.1.400",
   "pytest>=8.4",
+  "pytest-xdist>=3.6",
   "ruff>=0.12",
   "types-tqdm>=4.66",
 ]
