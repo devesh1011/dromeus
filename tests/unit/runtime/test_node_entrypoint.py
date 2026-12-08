@@ -118,7 +118,6 @@ def test_run_node_uses_deep_runtime_lifecycle(
             captured["lifecycle"] = kwargs
 
     base_training = cast(TrainingConfig, object())
-    decorated_training = cast(TrainingConfig, object())
 
     class FakePreparedTraining:
         tensor_schema = None
@@ -137,18 +136,6 @@ def test_run_node_uses_deep_runtime_lifecycle(
         captured["training_prepare"] = actual
         return FakePreparedTraining()
 
-    def decorate_training(
-        result: FormationResult,
-        local_public_key: str,
-        training: TrainingConfig,
-    ) -> TrainingConfig:
-        captured["training_decorator"] = {
-            "result": result,
-            "local_public_key": local_public_key,
-            "training": training,
-        }
-        return decorated_training
-
     monkeypatch.setattr(node_module, "AXLTransport", FakeTransport)
     monkeypatch.setattr(node_module, "NodeRuntime", FakeRuntime)
     config = node_module.NodeConfig(
@@ -162,7 +149,6 @@ def test_run_node_uses_deep_runtime_lifecycle(
     asyncio.run(
         node_module.run_node(
             config,
-            training_decorator=decorate_training,
             prepare_training=fake_prepare_training,
         )
     )
@@ -184,13 +170,11 @@ def test_run_node_uses_deep_runtime_lifecycle(
         manifest_hash="a" * 64,
         checkpoint_path=tmp_path / "checkpoint.safetensors",
     )
-    assert training_factory(formation_result) is decorated_training
-    decorator_call = cast(dict[str, object], captured["training_decorator"])
-    assert decorator_call == {
-        "result": formation_result,
-        "local_public_key": "peer-1",
-        "training": base_training,
-    }
+    assert training_factory(formation_result) is base_training
+    build = cast(dict[str, object], captured["training_build"])
+    assert build["result"] is formation_result
+    assert build["local_public_key"] == "peer-1"
+    assert build["output_dir"] == tmp_path / "run"
 
 
 def test_enrollment_window_is_an_initiator_setting(tmp_path: Path) -> None:

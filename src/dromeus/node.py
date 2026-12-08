@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -102,12 +101,6 @@ class NodeConfig(BaseModel):
         return value.rstrip("/")
 
 
-TrainingDecorator = Callable[
-    [FormationResult, str, TrainingConfig],
-    TrainingConfig,
-]
-
-
 def load_node_config(path: Path) -> NodeConfig:
     """Load one closed node configuration from YAML."""
     try:
@@ -184,9 +177,6 @@ async def run_node(
     config: NodeConfig,
     *,
     prepare_training: WorkloadFactory,
-    training_decorator: TrainingDecorator | None = None,
-    on_ready: Callable[[FormationResult, str, EventSink], None | Awaitable[None]]
-    | None = None,
     on_progress: Callable[[Progress], None] | None = None,
 ) -> NodeRunResult:
     """Run a developer-supplied workload; this module never selects models or data.
@@ -208,8 +198,6 @@ async def run_node(
             return await _run_node(
                 config,
                 prepare_training=prepare_training,
-                training_decorator=training_decorator,
-                on_ready=on_ready,
                 open_event_log=open_event_log,
             )
         finally:
@@ -221,9 +209,6 @@ async def _run_node(
     config: NodeConfig,
     *,
     prepare_training: WorkloadFactory,
-    training_decorator: TrainingDecorator | None,
-    on_ready: Callable[[FormationResult, str, EventSink], None | Awaitable[None]]
-    | None,
     open_event_log: Callable[[JsonlEventSink], EventSink],
 ) -> NodeRunResult:
     draft, event_sink = await asyncio.to_thread(
@@ -296,15 +281,12 @@ async def _run_node(
             manifest_hash=result.manifest_hash,
             node_id=local_key,
         )
-        training = prepared_training.build_config(
+        return prepared_training.build_config(
             result=result,
             local_public_key=local_key,
             output_dir=config.output_dir,
             metrics_publisher=metrics,
         )
-        if training_decorator is not None:
-            return training_decorator(result, local_key, training)
-        return training
 
     async def record_ready(result: FormationResult) -> None:
         await _write_topology_snapshot(
@@ -321,10 +303,6 @@ async def _run_node(
             node_id=local_key,
             sink=event_sink,
         )
-        if on_ready is not None:
-            notification = on_ready(result, local_key, event_sink)
-            if inspect.isawaitable(notification):
-                await notification
 
     async def record_complete(result: NodeRunResult) -> None:
         await _write_topology_snapshot(
