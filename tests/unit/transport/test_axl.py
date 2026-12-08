@@ -1,6 +1,7 @@
 import asyncio
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from typing import Any, cast
@@ -155,14 +156,20 @@ def test_bridge_calls_reuse_one_connection() -> None:
         transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
 
         async def poll() -> None:
+            # Connections are kept per thread, and how many threads the default
+            # executor starts depends on scheduling: on a loaded CI runner it
+            # started more than this test once allowed. One thread makes the
+            # count exact.
+            asyncio.get_running_loop().set_default_executor(
+                ThreadPoolExecutor(max_workers=1)
+            )
             for _ in range(50):
                 assert await transport.recv(0) is None
             await transport.send("peer", b"payload")
             assert (await transport.topology())["our_public_key"] == "local"
 
         asyncio.run(poll())
-        # One per executor thread that served a call, not one per call.
-        assert 1 <= bridge.connections <= 4
+        assert bridge.connections == 1  # 52 calls on one thread, one connection
     finally:
         bridge.shutdown()
 
