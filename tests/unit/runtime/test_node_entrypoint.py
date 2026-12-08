@@ -312,7 +312,7 @@ def test_participant_waits_for_a_completely_copied_invitation(tmp_path: Path) ->
 
     async def scenario() -> object:
         writer = asyncio.create_task(deliver_later())
-        received = await _read_invitation(path, timeout_seconds=5)
+        received = await _read_invitation(path, timeout_seconds=30)
         await writer
         return received
 

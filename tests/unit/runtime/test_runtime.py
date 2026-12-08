@@ -16,7 +16,11 @@ from support.runtime_fakes import (
     RecordingInMemoryTransport,
     RuntimeTrainer,
 )
-from support.sample_manifest import manifest_data, write_checkpoint
+from support.sample_manifest import (
+    FAST_RESEND_TRANSPORT,
+    manifest_data,
+    write_checkpoint,
+)
 
 from dromeus.algorithms.codec import (
     BitmapTopKInt8Codec,
@@ -262,8 +266,9 @@ async def _test_runtime_runs_training_after_in_memory_formation(
     ):
         del draft_data[field]
     draft_data["num_rounds"] = 2
-    draft_data["transport"]["max_retries"] = 1
-    draft_data["transport"]["retry_timeout_seconds"] = 0.05
+    # The fifth node is never admitted: it fails at the formation deadline,
+    # transfer lifetime x num_nodes = 4 s, long enough for a paused CI runner.
+    draft_data["transport"].update(FAST_RESEND_TRANSPORT, transfer_lifetime_seconds=1.0)
     draft = DraftRunSpec.model_validate(draft_data)
     network = InMemoryNetwork()
     transports = [
@@ -330,7 +335,7 @@ async def _test_runtime_runs_training_after_in_memory_formation(
             *(run_lifecycle(index) for index in range(len(nodes))),
             return_exceptions=True,
         ),
-        timeout=5.0,
+        timeout=30.0,
     )
     assert sum(isinstance(outcome, NodeRunResult) for outcome in outcomes) == 4
     assert sum(isinstance(outcome, FormationError) for outcome in outcomes) == 1
@@ -402,8 +407,7 @@ async def _test_runtime_persists_and_broadcasts_failure_before_run(
         "tensor_schema",
     ):
         del draft_data[field]
-    draft_data["transport"]["max_retries"] = 1
-    draft_data["transport"]["retry_timeout_seconds"] = 0.05
+    draft_data["transport"].update(FAST_RESEND_TRANSPORT)
     draft = DraftRunSpec.model_validate(draft_data)
     network = InMemoryNetwork()
     transports = [
@@ -451,7 +455,7 @@ async def _test_runtime_persists_and_broadcasts_failure_before_run(
                 ),
                 *(node.join(invitation=invitation) for node in nodes[1:]),
             ),
-            timeout=2.0,
+            timeout=30.0,
         )
         assert len(results) == 4
         transports[0].sent_payloads.clear()

@@ -1,13 +1,23 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 from safetensors.numpy import save_file  # pyright: ignore[reportUnknownVariableType]
 
 from dromeus.manifests.canonical import canonical_hash
 from dromeus.manifests.models import DraftRunSpec, SealedManifest
+
+# Transport limits for an in-memory run a test expects to succeed. A lost
+# message is resent after 50 ms, so tests that drop messages stay fast, but each
+# step may take seconds before it fails: a busy CI runner can pause the test
+# process for longer than a resend interval, and that must not fail the run.
+FAST_RESEND_TRANSPORT: Final = {
+    "max_retries": 1,
+    "retry_timeout_seconds": 0.05,
+    "transfer_lifetime_seconds": 5.0,
+}
 
 
 def manifest_data() -> dict[str, Any]:

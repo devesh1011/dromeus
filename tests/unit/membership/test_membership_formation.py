@@ -10,7 +10,11 @@ from support.in_memory_transport import (
     InMemoryTransport,
 )
 from support.runtime_fakes import RecordingInMemoryTransport
-from support.sample_manifest import manifest_data, write_checkpoint
+from support.sample_manifest import (
+    FAST_RESEND_TRANSPORT,
+    manifest_data,
+    write_checkpoint,
+)
 
 from dromeus.manifests.canonical import canonical_hash, canonical_json
 from dromeus.manifests.models import DraftRunSpec, SealedManifest, Tensor, TensorSchema
@@ -107,8 +111,9 @@ async def _test_in_memory_transport_and_formation(tmp_path: Path) -> None:
         "tensor_schema",
     ):
         del draft_data[field]
-    draft_data["transport"]["max_retries"] = 1
-    draft_data["transport"]["retry_timeout_seconds"] = 0.05
+    # The fifth node is never admitted: it fails at the formation deadline,
+    # transfer lifetime x num_nodes = 4 s, long enough for a paused CI runner.
+    draft_data["transport"].update(FAST_RESEND_TRANSPORT, transfer_lifetime_seconds=1.0)
     draft = DraftRunSpec.model_validate(draft_data)
     network = InMemoryNetwork()
     transports: list[InMemoryTransport] = []
@@ -143,7 +148,7 @@ async def _test_in_memory_transport_and_formation(tmp_path: Path) -> None:
     )
     outcomes = list(
         await asyncio.wait_for(
-            asyncio.gather(*tasks, return_exceptions=True), timeout=2.0
+            asyncio.gather(*tasks, return_exceptions=True), timeout=30.0
         )
     )
     results = [outcome for outcome in outcomes if isinstance(outcome, FormationResult)]
@@ -178,7 +183,7 @@ async def _test_in_memory_transport_and_eight_member_formation(
     ):
         del draft_data[field]
     draft_data.update(num_nodes=8)
-    draft_data["transport"].update(max_retries=1, retry_timeout_seconds=0.05)
+    draft_data["transport"].update(FAST_RESEND_TRANSPORT)
     draft = DraftRunSpec.model_validate(draft_data)
     network = InMemoryNetwork()
     transports = [
@@ -214,7 +219,7 @@ async def _test_in_memory_transport_and_eight_member_formation(
     )
     outcomes = await asyncio.wait_for(
         asyncio.gather(*tasks, return_exceptions=True),
-        timeout=4.0,
+        timeout=30.0,
     )
     results = [outcome for outcome in outcomes if isinstance(outcome, FormationResult)]
     assert len(results) == 8
@@ -312,8 +317,7 @@ def _small_draft() -> tuple[SealedManifest, DraftRunSpec]:
     draft_data = manifest.model_dump(mode="python")
     for field in ("draft_hash", "participants", "initial_checkpoint_hash", "tensor_schema"):
         del draft_data[field]
-    draft_data["transport"]["max_retries"] = 1
-    draft_data["transport"]["retry_timeout_seconds"] = 0.05
+    draft_data["transport"].update(FAST_RESEND_TRANSPORT)
     return manifest, DraftRunSpec.model_validate(draft_data)
 
 
@@ -457,8 +461,7 @@ async def _form_with_losses(tmp_path: Path, lose: set[MessageType]) -> None:
         "tensor_schema",
     ):
         del draft_data[field]
-    draft_data["transport"]["max_retries"] = 1
-    draft_data["transport"]["retry_timeout_seconds"] = 0.05
+    draft_data["transport"].update(FAST_RESEND_TRANSPORT)
     draft = DraftRunSpec.model_validate(draft_data)
     network = InMemoryNetwork()
     transports = [

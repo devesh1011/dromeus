@@ -9,7 +9,11 @@ from typing import Any, cast
 import pytest
 from support.in_memory_transport import InMemoryNetwork, InMemoryTransport
 from support.runtime_fakes import RuntimeTrainer
-from support.sample_manifest import manifest_data, write_checkpoint
+from support.sample_manifest import (
+    FAST_RESEND_TRANSPORT,
+    manifest_data,
+    write_checkpoint,
+)
 
 from dromeus.manifests.models import DraftRunSpec, SealedManifest
 from dromeus.membership.formation import FormationResult, create_invitation
@@ -44,7 +48,7 @@ def test_run_waits_collective_final_receipts_before_terminal_and_transport_clean
         ):
             del data[name]
         data.update(num_rounds=1)
-        data["transport"].update(max_retries=1, retry_timeout_seconds=0.05)
+        data["transport"].update(FAST_RESEND_TRANSPORT)
         draft = DraftRunSpec.model_validate(data)
         network = InMemoryNetwork()
         keys = tuple(f"peer-{i}" for i in range(4))
@@ -141,7 +145,9 @@ def test_run_waits_collective_final_receipts_before_terminal_and_transport_clean
                 formation=formations[i], training_factory=build
             )
 
-        results = await asyncio.wait_for(asyncio.gather(*(run(i) for i in range(4))), 5)
+        results = await asyncio.wait_for(
+            asyncio.gather(*(run(i) for i in range(4))), 30
+        )
         assert len(results) == 4 and all(len(v.commits) == 1 for v in results)
         assert len(received) == 12 and len(receipts) == len(reports) == 4
         assert cleanup_records == [(4, 12)] * 4

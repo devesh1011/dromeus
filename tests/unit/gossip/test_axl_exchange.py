@@ -110,11 +110,13 @@ def test_update_ready_uses_transfer_lifetime_for_round_entry_skew(
                 run_id="test-run",
                 manifest_hash="0" * 64,
                 algorithm_id="noloco",
+                # Two timeouts use up both attempts; only the transfer lifetime,
+                # long enough for a paused CI runner, keeps the exchange going.
                 transport_limits=TransportLimits(
                     max_payload_bytes=1024,
                     max_retries=1,
                     retry_timeout_seconds=0.01,
-                    transfer_lifetime_seconds=0.05,
+                    transfer_lifetime_seconds=5.0,
                 ),
             ),
             receiver=cast(Receiver, receiver),

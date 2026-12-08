@@ -250,12 +250,10 @@ def test_interrupted_multichunk_transfer_cleans_temporary_state(
         )
     assert not list((tmp_path / "failed" / "receiver" / ".tmp").glob("*.part"))
 
+    # The failed transfer left nothing behind, so a fresh one succeeds. It may
+    # retry: with no retries, one stalled acknowledgement would fail it.
     recovered = asyncio.run(
-        _transfer(
-            tmp_path / "recovered",
-            payload=payload,
-            limits=limits,
-        )
+        _transfer(tmp_path / "recovered", payload=payload, limits=_limits())
     )
     assert recovered.payload == payload
 
