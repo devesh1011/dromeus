@@ -65,7 +65,7 @@ record evaluation metrics, timing, and transfer behavior.
 Use Python 3.11 or newer and `uv`. Install from the source checkout:
 
 ```bash
-git clone https://github.com/devesh1011/dromeus.git
+git clone --depth 1 https://github.com/devesh1011/dromeus.git
 cd dromeus
 ./scripts/bootstrap
 ```

@@ -12,7 +12,7 @@ platforms Dromeus installs a pinned AXL build, so you don't need Go.
 ## 1. Install
 
 ```bash
-git clone https://github.com/devesh1011/dromeus.git
+git clone --depth 1 https://github.com/devesh1011/dromeus.git
 cd dromeus
 ./scripts/bootstrap
 ```
