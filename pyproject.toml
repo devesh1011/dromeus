@@ -37,6 +37,8 @@ dependencies = [
     "pyyaml>=6.0,<7",
     "safetensors>=0.5,<1",
     "torch>=2.7,<3",
+    # The command line's progress bar.
+    "tqdm>=4.66,<5",
 ]
 
 [project.urls]
@@ -65,6 +67,7 @@ dev = [
   "pyright>=1.1.400",
   "pytest>=8.4",
   "ruff>=0.12",
+  "types-tqdm>=4.66",
 ]
 
 [tool.hatch.build.targets.wheel]

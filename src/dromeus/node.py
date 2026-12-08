@@ -368,6 +368,7 @@ def _prepare_node_start(
         run_id=draft.run_id,
         sink=event_sink,
         role=config.role,
+        num_rounds=draft.round_count,
         pytorch_build=torch.__version__,  # drafts pin the release, not the build
     )
     return draft, event_sink

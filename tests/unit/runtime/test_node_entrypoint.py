@@ -551,7 +551,9 @@ def test_node_run_hands_progress_to_on_progress_before_returning(
     )
 
     assert seen == [
-        NodeStarted(run_id=draft.run_id, role="participant"),
+        NodeStarted(
+            run_id=draft.run_id, role="participant", num_rounds=draft.round_count
+        ),
         RunCompleted(committed_rounds=manifest.round_count),
     ]
 

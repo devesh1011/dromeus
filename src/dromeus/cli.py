@@ -16,7 +16,7 @@ import traceback
 from collections.abc import Callable, Sequence
 from enum import IntEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Never, TextIO, cast
 
 from dromeus.errors import (
     ConfigError,
@@ -29,6 +29,8 @@ from dromeus.errors import (
 )
 
 if TYPE_CHECKING:
+    from tqdm import tqdm
+
     from dromeus.application import LocalData
     from dromeus.telemetry.progress import Progress
     from dromeus.training.task import TrainingTask
@@ -191,13 +193,13 @@ def _run(args: argparse.Namespace) -> ExitCode:
         raise ConfigError(
             f"{args.task} must return (TrainingTask, LocalData) to run a node"
         )
-    result = asyncio.run(
-        Node(config).run(
-            task,
-            data=data,
-            on_progress=lambda item: print(describe_progress(item), flush=True),
+    display = ProgressDisplay()
+    try:
+        result = asyncio.run(
+            Node(config).run(task, data=data, on_progress=display.show)
         )
-    )
+    finally:
+        display.close()
     print(
         f"run {result.run_id} complete: {result.committed_rounds} rounds committed, "
         f"manifest {result.manifest_hash}"
@@ -265,17 +267,113 @@ def _watch(args: argparse.Namespace) -> ExitCode:
 
     output_dir = cast(Path, args.output_dir)
     code = ExitCode.OK
-    for item in read_progress(
-        event_log_path(output_dir),
-        follow=not args.once,
-        is_running=lambda: node_is_running(output_dir),
-    ):
-        print(describe_progress(item), flush=True)
-        if isinstance(item, RunFailed):
-            code = ExitCode.RUN_FAILED
-        elif isinstance(item, NodeStarted):
-            code = ExitCode.OK  # restarted after a failure, to resume
+    display = ProgressDisplay()
+    try:
+        for item in read_progress(
+            event_log_path(output_dir),
+            follow=not args.once,
+            is_running=lambda: node_is_running(output_dir),
+        ):
+            display.show(item)
+            if isinstance(item, RunFailed):
+                code = ExitCode.RUN_FAILED
+            elif isinstance(item, NodeStarted):
+                code = ExitCode.OK  # restarted after a failure, to resume
+    finally:
+        display.close()
     return code
+
+
+def _has_width(stream: TextIO) -> bool:
+    try:
+        return os.get_terminal_size(stream.fileno()).columns > 0
+    except (OSError, ValueError):  # no file descriptor: let tqdm pick a width
+        return True
+
+
+class ProgressDisplay:
+    """Shows a node's progress items, as `run` and `watch` print them.
+
+    On a terminal, committed rounds move one progress bar, with the latest loss
+    and consensus distance beside it, and every other item prints as a line
+    above it. Otherwise (output redirected to a file, or a terminal reporting
+    no width, where a bar would draw nothing) each item prints as one line.
+    """
+
+    def __init__(self, stream: TextIO | None = None) -> None:
+        self._stream = sys.stdout if stream is None else stream
+        self._as_bar = self._stream.isatty() and _has_width(self._stream)
+        self._bar: tqdm[Never] | None = None
+        self._total: int | None = None
+        self._postfix: dict[str, str] = {}
+
+    def show(self, item: Progress) -> None:
+        from dromeus.telemetry.progress import (
+            ConsensusMeasured,
+            NodeStarted,
+            RoundCommitted,
+            RunCompleted,
+            RunFailed,
+            RunResumed,
+        )
+
+        if not self._as_bar:
+            print(describe_progress(item), file=self._stream, flush=True)
+            return
+        match item:
+            case RoundCommitted():
+                bar = self._open_bar(initial=item.round_id)
+                if item.local_loss is not None:
+                    self._postfix["loss"] = f"{item.local_loss:.4g}"
+                bar.set_postfix_str(self._postfix_text(), refresh=False)
+                bar.update(item.round_id + 1 - bar.n)
+            case ConsensusMeasured():
+                bar = self._open_bar(initial=item.round_id + 1)
+                self._postfix["distance"] = f"{item.normalized_rms:.3g}"
+                bar.set_postfix_str(self._postfix_text())
+            case NodeStarted():
+                self.close()
+                self._total = item.num_rounds
+                self._write(describe_progress(item))
+            case RunCompleted() | RunFailed():
+                self.close()
+                self._write(describe_progress(item))
+            case RunResumed():
+                self.close()
+                self._write(describe_progress(item))
+                self._open_bar(initial=item.round_id)
+            case _:
+                self._write(describe_progress(item))
+
+    def close(self) -> None:
+        """Finish the bar, if one is showing; lines printed later go below it."""
+        if self._bar is not None:
+            self._bar.close()
+            self._bar = None
+            self._postfix = {}
+
+    def _write(self, line: str) -> None:
+        from tqdm import tqdm
+
+        tqdm.write(line, file=self._stream)
+
+    def _open_bar(self, *, initial: int) -> tqdm[Never]:
+        from tqdm import tqdm
+
+        bar = self._bar
+        if bar is None:
+            bar = self._bar = tqdm(
+                total=self._total,
+                initial=initial,
+                desc="training",
+                unit="round",
+                file=self._stream,
+                dynamic_ncols=True,
+            )
+        return bar
+
+    def _postfix_text(self) -> str:
+        return ", ".join(f"{name}={value}" for name, value in self._postfix.items())
 
 
 def describe_progress(item: Progress) -> str:

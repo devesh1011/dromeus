@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +13,14 @@ import yaml
 from support.paths import REPO_ROOT
 
 from dromeus import cli
-from dromeus.cli import ExitCode, exit_code_for, load_task, main
+from dromeus.cli import (
+    ExitCode,
+    ProgressDisplay,
+    describe_progress,
+    exit_code_for,
+    load_task,
+    main,
+)
 from dromeus.errors import (
     ConfigError,
     PlanError,
@@ -22,6 +31,15 @@ from dromeus.errors import (
     TaskError,
 )
 from dromeus.telemetry.events import JsonlEventSink, emit_event, event_log_path
+from dromeus.telemetry.progress import (
+    ConsensusMeasured,
+    NodeReady,
+    NodeStarted,
+    RoundCommitted,
+    RunCompleted,
+    RunFailed,
+    RunResumed,
+)
 
 EXAMPLE_TASK = "examples.custom_training:task"
 
@@ -243,7 +261,7 @@ def test_check_names_what_differs(
 
 def _write_log(output_dir: Path, *, fail: bool) -> None:
     sink = JsonlEventSink(event_log_path(output_dir))
-    emit_event("node_start", run_id="r", role="initiator", sink=sink)
+    emit_event("node_start", run_id="r", role="initiator", num_rounds=3, sink=sink)
     emit_event("node_ready", run_id="r", manifest_hash="a" * 64, sink=sink)
     emit_event(
         "round_metrics",
@@ -328,7 +346,7 @@ def test_watch_follows_a_node_restarted_to_resume(
 ) -> None:
     _write_log(tmp_path, fail=True)
     sink = JsonlEventSink(event_log_path(tmp_path))
-    emit_event("node_start", run_id="r", role="initiator", sink=sink)
+    emit_event("node_start", run_id="r", role="initiator", num_rounds=3, sink=sink)
     emit_event("resume_started", run_id="r", incarnation=1, sink=sink)
     emit_event("run_resumed", run_id="r", round_id=1, sink=sink)
 
@@ -349,7 +367,7 @@ def test_watch_exits_when_the_node_stopped_without_a_result(
     # Found in the quickstart: a node that died without a terminal event left
     # `watch` waiting forever.
     sink = JsonlEventSink(event_log_path(tmp_path))
-    emit_event("node_start", run_id="r", role="initiator", sink=sink)
+    emit_event("node_start", run_id="r", role="initiator", num_rounds=3, sink=sink)
 
     code = main(["watch", "--output-dir", str(tmp_path)])
 
@@ -460,3 +478,94 @@ def test_run_with_a_missing_draft_is_an_input_error(
 
     assert code == ExitCode.INVALID_INPUT
     assert "cannot read plan" in capsys.readouterr().err
+
+
+class _Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _round(round_id: int, loss: float) -> RoundCommitted:
+    return RoundCommitted(
+        round_id=round_id,
+        peer_id="b" * 64,
+        local_loss=loss,
+        metrics={},
+        round_seconds=1.0,
+        encoded_bytes=None,
+    )
+
+
+def test_progress_display_draws_one_bar_for_rounds_on_a_terminal() -> None:
+    terminal = _Terminal()
+    display = ProgressDisplay(terminal)
+    for item in [
+        NodeStarted(run_id="r", role="initiator", num_rounds=3),
+        NodeReady(run_id="r", manifest_hash="a" * 64),
+        _round(0, 0.5),
+        ConsensusMeasured(round_id=0, normalized_rms=0.0123),
+        _round(1, 0.25),
+        _round(2, 0.125),
+        RunCompleted(committed_rounds=3),
+    ]:
+        display.show(item)
+    display.close()
+
+    screen = terminal.getvalue().replace("\r", "\n")
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    assert lines[:2] == [
+        "node started: run r as initiator",
+        f"group formed: manifest {'a' * 16}",
+    ]
+    assert any("1/3" in line and "loss=0.5, distance=0.0123" in line for line in lines)
+    assert any("3/3" in line and "loss=0.125" in line for line in lines)
+    assert not any(line.startswith("round ") for line in lines)  # no per-round lines
+    assert lines[-1] == "run complete: 3 rounds committed"
+
+
+def test_progress_display_resumes_its_bar_from_the_resumed_round() -> None:
+    terminal = _Terminal()
+    display = ProgressDisplay(terminal)
+    display.show(NodeStarted(run_id="r", role="participant", num_rounds=10))
+    display.show(RunResumed(round_id=6))
+    display.show(_round(6, 0.5))
+    display.close()
+
+    screen = terminal.getvalue().replace("\r", "\n")
+    assert "group resumed: continuing from round 6" in screen
+    assert "7/10" in screen
+
+
+def test_progress_display_prints_lines_when_output_is_not_a_terminal() -> None:
+    output = io.StringIO()
+    display = ProgressDisplay(output)
+    items = [
+        NodeStarted(run_id="r", role="initiator", num_rounds=3),
+        _round(0, 0.5),
+        RunFailed(error="peer lost", round_id=1),
+    ]
+    for item in items:
+        display.show(item)
+    display.close()
+
+    assert output.getvalue().splitlines() == [describe_progress(i) for i in items]
+
+
+def test_progress_display_prints_lines_on_a_terminal_with_no_width(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A pseudo-terminal can report 0 columns; tqdm then draws nothing at all.
+    class ZeroWidthTerminal(_Terminal):
+        def fileno(self) -> int:
+            return 99
+
+    def no_width(fd: int) -> os.terminal_size:
+        return os.terminal_size((0, 0))
+
+    monkeypatch.setattr(cli.os, "get_terminal_size", no_width)
+    output = ZeroWidthTerminal()
+    display = ProgressDisplay(output)
+    display.show(_round(0, 0.5))
+    display.close()
+
+    assert output.getvalue().splitlines() == [describe_progress(_round(0, 0.5))]

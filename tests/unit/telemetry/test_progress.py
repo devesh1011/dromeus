@@ -92,8 +92,8 @@ def _log_path(output_dir: Path) -> Path:
 
 def test_parse_maps_lifecycle_events() -> None:
     assert parse_progress(
-        event_record("node_start", run_id=RUN_ID, role="peer")
-    ) == NodeStarted(run_id=RUN_ID, role="peer")
+        event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3)
+    ) == NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3)
     assert parse_progress(
         event_record("node_ready", run_id=RUN_ID, manifest_hash=MANIFEST, node_id="p0")
     ) == NodeReady(run_id=RUN_ID, manifest_hash=MANIFEST)
@@ -284,7 +284,7 @@ def test_non_follow_read_stops_at_terminal_event_and_skips_noise(
     path.write_bytes(
         b"".join(
             [
-                _line(event_record("node_start", run_id=RUN_ID, role="peer")),
+                _line(event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3)),
                 _line(event_record("divergence_status", run_id=RUN_ID)),
                 b"not json\n",
                 b"[1, 2]\n",
@@ -299,7 +299,7 @@ def test_non_follow_read_stops_at_terminal_event_and_skips_noise(
     items = list(read_progress(path, follow=False))
 
     assert items == [
-        NodeStarted(run_id=RUN_ID, role="peer"),
+        NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
         RoundCommitted(
             round_id=3,
             peer_id="peer-1",
@@ -329,12 +329,12 @@ def test_non_follow_read_leaves_unterminated_last_line_unparsed(
 ) -> None:
     path = _log_path(tmp_path)
     path.parent.mkdir(parents=True)
-    complete = _line(event_record("node_start", run_id=RUN_ID, role="peer"))
+    complete = _line(event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3))
     partial = _line(_consensus_record())[:-1]
     path.write_bytes(complete + partial)
 
     assert list(read_progress(path, follow=False)) == [
-        NodeStarted(run_id=RUN_ID, role="peer")
+        NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3)
     ]
 
 
@@ -352,7 +352,7 @@ def test_follow_waits_for_late_file_and_yields_items_split_across_writes(
 ) -> None:
     path = _log_path(tmp_path)
     lines = [
-        _line(event_record("node_start", run_id=RUN_ID, role="répliques")),
+        _line(event_record("node_start", run_id=RUN_ID, role="répliques", num_rounds=3)),
         b"not json\n",
         _line(event_record("node_ready", run_id=RUN_ID, manifest_hash=MANIFEST)),
         _line(_round_record()),
@@ -401,7 +401,7 @@ def test_follow_waits_for_late_file_and_yields_items_split_across_writes(
     assert not reader.is_alive(), "follow mode did not stop at node_complete"
     assert errors == []
     assert received == [
-        NodeStarted(run_id=RUN_ID, role="répliques"),
+        NodeStarted(run_id=RUN_ID, role="répliques", num_rounds=3),
         NodeReady(run_id=RUN_ID, manifest_hash=MANIFEST),
         RoundCommitted(
             round_id=3,
@@ -421,7 +421,7 @@ def test_follow_stops_when_the_node_exits_without_a_terminal_event(
 ) -> None:
     path = tmp_path / "dromeus.jsonl"
     path.write_text(
-        json.dumps(event_record("node_start", run_id=RUN_ID, role="initiator")) + "\n"
+        json.dumps(event_record("node_start", run_id=RUN_ID, role="initiator", num_rounds=3)) + "\n"
     )
 
     items = list(
@@ -429,7 +429,7 @@ def test_follow_stops_when_the_node_exits_without_a_terminal_event(
     )
 
     assert items == [
-        NodeStarted(run_id=RUN_ID, role="initiator"),
+        NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
         RunFailed(error="the node stopped without logging a result", round_id=None),
     ]
 
@@ -464,9 +464,9 @@ def test_read_continues_past_a_failure_when_the_node_restarted(
 ) -> None:
     path = tmp_path / "dromeus.jsonl"
     records = [
-        event_record("node_start", run_id=RUN_ID, role="peer"),
+        event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3),
         _failed_record(),
-        event_record("node_start", run_id=RUN_ID, role="peer"),
+        event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3),
         event_record("resume_started", run_id=RUN_ID, incarnation=1),
         event_record("run_resumed", run_id=RUN_ID, round_id=3),
         event_record("node_complete", run_id=RUN_ID, committed_rounds=5),
@@ -480,9 +480,9 @@ def test_read_continues_past_a_failure_when_the_node_restarted(
             )
         )
         assert items == [
-            NodeStarted(run_id=RUN_ID, role="peer"),
+            NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
             RunFailed(error="lost", round_id=3),
-            NodeStarted(run_id=RUN_ID, role="peer"),
+            NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
             ResumeStarted(run_id=RUN_ID, incarnation=1),
             RunResumed(round_id=3),
             RunCompleted(committed_rounds=5),
@@ -492,11 +492,11 @@ def test_read_continues_past_a_failure_when_the_node_restarted(
 def test_follow_ends_at_a_failure_once_the_node_stops(tmp_path: Path) -> None:
     path = tmp_path / "dromeus.jsonl"
     path.write_bytes(
-        _line(event_record("node_start", run_id=RUN_ID, role="peer"))
+        _line(event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3))
         + _line(_failed_record())
     )
     expected = [
-        NodeStarted(run_id=RUN_ID, role="peer"),
+        NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
         RunFailed(error="lost", round_id=3),
     ]
 
@@ -514,7 +514,7 @@ def test_progress_sink_logs_every_record_and_delivers_progress_in_order(
     delivered: list[Progress] = []
     sink = ProgressSink(JsonlEventSink(log), delivered.append)
     records = [
-        event_record("node_start", run_id=RUN_ID, role="initiator"),
+        event_record("node_start", run_id=RUN_ID, role="initiator", num_rounds=3),
         event_record("transfer_begin", run_id=RUN_ID),  # logged, not progress
         _round_record(),
         event_record("node_complete", run_id=RUN_ID, committed_rounds=4),
@@ -530,7 +530,7 @@ def test_progress_sink_logs_every_record_and_delivers_progress_in_order(
         "node_complete",
     ]
     assert delivered == [
-        NodeStarted(run_id=RUN_ID, role="initiator"),
+        NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
         parse_progress(_round_record()),
         RunCompleted(committed_rounds=4),
     ]

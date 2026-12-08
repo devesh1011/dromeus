@@ -46,6 +46,7 @@ class NodeStarted:
 
     run_id: str
     role: str  # "initiator" or "participant"
+    num_rounds: int  # rounds in the plan
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +134,7 @@ def parse_progress(record: Mapping[str, object]) -> Progress | None:
             return NodeStarted(
                 run_id=_str(record, "run_id"),
                 role=_str(record, "role"),
+                num_rounds=_int(record, "num_rounds"),
             )
         if event == "node_ready":
             return NodeReady(
