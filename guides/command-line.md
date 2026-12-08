@@ -74,8 +74,10 @@ Runs these checks and prints one line for each, with a fix for anything not OK:
 dromeus run --config node.yaml --task my_training:setup
 ```
 
-Prints the run ID, committed rounds and manifest hash when the run completes.
-Progress goes to the node's event log; follow it with `dromeus watch`.
+Prints one line per progress event as the run goes (the group forming, each
+committed round with its loss and the consensus distance), then the run ID,
+committed rounds and manifest hash when the run completes. The same events go to
+the node's event log; `dromeus watch` follows them from another terminal.
 
 If `output_dir` holds an unfinished run of the same plan, `run` resumes it
 instead of forming a new group. After a node fails, restart every node with the

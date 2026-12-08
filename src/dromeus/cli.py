@@ -191,10 +191,13 @@ def _run(args: argparse.Namespace) -> ExitCode:
         raise ConfigError(
             f"{args.task} must return (TrainingTask, LocalData) to run a node"
         )
-    _print_error(
-        f"running; follow with: dromeus watch --output-dir {config.output_dir}"
+    result = asyncio.run(
+        Node(config).run(
+            task,
+            data=data,
+            on_progress=lambda item: print(describe_progress(item), flush=True),
+        )
     )
-    result = asyncio.run(Node(config).run(task, data=data))
     print(
         f"run {result.run_id} complete: {result.committed_rounds} rounds committed, "
         f"manifest {result.manifest_hash}"

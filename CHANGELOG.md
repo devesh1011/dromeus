@@ -13,10 +13,21 @@ their formats.
 
 ### Added
 
+- `Node.run(..., on_progress=callback)`: the callback receives each progress
+  event while the node runs, so a script can show rounds as they happen, for
+  example as a tqdm bar. The event types are now public: `Progress`,
+  `NodeStarted`, `NodeReady`, `ResumeStarted`, `RunResumed`, `RoundCommitted`
+  (with the round's loss and metrics), `ConsensusMeasured`, `RunCompleted` and
+  `RunFailed`. They are the events `dromeus watch` shows.
 - `examples/gpt_pooled_baseline.py`: trains the GPT example's model on one
   machine on every author's books, for as many batches as a group trains, and
   scores it on the same holdout once per group round, so a group's scores can be
   compared with a model that saw all the text in one place.
+
+### Changed
+
+- `dromeus run` prints each progress event (formation, every committed round,
+  the consensus distance) as it happens, instead of only the final line.
 
 ## 0.4.0rc5 (2026-12-07)
 
