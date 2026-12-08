@@ -109,11 +109,14 @@ def _draft() -> DraftRunSpec:
         del data[field]
     data["expected_participant_count"] = NODES
     data["round_count"] = ROUNDS
-    data["transport"]["max_retries"] = 1
-    data["transport"]["retry_timeout_seconds"] = 0.05
-    # Retries stay fast, but a pair round (training, run-store writes, exchange)
-    # gets seconds, not the 0.3 s these retries alone would allow: shared CI
-    # runners with slow disks missed that deadline now and then.
+    # All five nodes share one process, so a loaded CI runner can stall any of
+    # them for a tenth of a second. Each transfer attempt gets half a second and
+    # a few retries, and a pair round (training, run-store writes, exchange)
+    # gets seconds: 0.05 s with one retry failed about one run in eight with
+    # 30 copies of this module running at once. A failed node still stops the
+    # others at once, through RUN_FAILED, not through these timeouts.
+    data["transport"]["max_retries"] = 3
+    data["transport"]["retry_timeout_seconds"] = 0.5
     data["transport"]["transfer_lifetime_seconds"] = 5.0
     return DraftRunSpec.model_validate(data)
 
