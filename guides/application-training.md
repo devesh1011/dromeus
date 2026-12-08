@@ -128,6 +128,27 @@ Or from the command line, with a function that returns `(task, local_data)`:
 dromeus run --config node.yaml --task my_training:setup
 ```
 
+To see rounds as they happen, pass `on_progress`. It receives each progress
+event: `RoundCommitted` carries the round number and its loss. For example, a
+tqdm progress bar (`pip install tqdm`):
+
+```python
+from tqdm import tqdm
+
+bar = tqdm(total=20, unit="round")
+
+def show(event: dromeus.Progress) -> None:
+    if isinstance(event, dromeus.RoundCommitted):
+        bar.update(1)
+        bar.set_postfix(loss=event.local_loss)
+
+result = asyncio.run(node.run(task(), data=data, on_progress=show))
+```
+
+The callback runs on a background thread, one event at a time and in order, and
+every event is delivered before `run` returns. `dromeus run` prints the same
+events, one line each.
+
 See the [command-line guide](command-line.md) for `doctor`, `watch` and exit codes.
 
 Before contacting AXL, the node checks the plan against its task and its

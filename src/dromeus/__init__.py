@@ -5,7 +5,9 @@ updates with one peer per round. Typical use:
 
 1. Define a `TrainingTask` that every node builds identically.
 2. One person writes the shared plan with `make_plan(task, "plan.yaml", ...)`.
-3. Each node runs `await Node.from_file("node.yaml").run(task, data=LocalData(...))`.
+3. Each node runs `await Node.from_file("node.yaml").run(task, data=LocalData(...))`,
+   optionally with `on_progress=` to receive each `RoundCommitted` and other
+   progress events as they happen.
 
 Only the names exported here are the public, stable API.
 """
@@ -37,6 +39,17 @@ if TYPE_CHECKING:
     from dromeus.manifests.models import DivergencePolicy, TransportLimits
     from dromeus.node import Node, RunResult
     from dromeus.persistence.privacy_ledger import PrivacyLedger
+    from dromeus.telemetry.progress import (
+        ConsensusMeasured,
+        NodeReady,
+        NodeStarted,
+        Progress,
+        ResumeStarted,
+        RoundCommitted,
+        RunCompleted,
+        RunFailed,
+        RunResumed,
+    )
     from dromeus.training.optimizer_factory import OptimizerRegistration
     from dromeus.training.task import Optimizer, TrainingTask
 
@@ -62,6 +75,15 @@ _EXPORTS = {
     "Node": "dromeus.node",
     "RunResult": "dromeus.node",
     "PrivacyLedger": "dromeus.persistence.privacy_ledger",
+    "ConsensusMeasured": "dromeus.telemetry.progress",
+    "NodeReady": "dromeus.telemetry.progress",
+    "NodeStarted": "dromeus.telemetry.progress",
+    "Progress": "dromeus.telemetry.progress",
+    "ResumeStarted": "dromeus.telemetry.progress",
+    "RoundCommitted": "dromeus.telemetry.progress",
+    "RunCompleted": "dromeus.telemetry.progress",
+    "RunFailed": "dromeus.telemetry.progress",
+    "RunResumed": "dromeus.telemetry.progress",
     "OptimizerRegistration": "dromeus.training.optimizer_factory",
     "Optimizer": "dromeus.training.task",
     "TrainingTask": "dromeus.training.task",
@@ -83,20 +105,29 @@ def __dir__() -> list[str]:
 
 __all__ = [
     "ConfigError",
+    "ConsensusMeasured",
     "DivergencePolicy",
-    "PlanError",
     "DromeusError",
     "FormationError",
     "LocalData",
-    "NoLoCo",
     "Node",
+    "NodeReady",
+    "NodeStarted",
+    "NoLoCo",
     "Optimizer",
     "OptimizerRegistration",
+    "PlanError",
     "Privacy",
     "PrivacyError",
     "PrivacyLedger",
+    "Progress",
+    "ResumeStarted",
+    "RoundCommitted",
+    "RunCompleted",
     "RunError",
+    "RunFailed",
     "RunResult",
+    "RunResumed",
     "TaskError",
     "TrainingTask",
     "TransportLimits",

@@ -14,7 +14,7 @@ SHARED_LEAVES = frozenset({"errors"})
 ALLOWED: dict[str, frozenset[str]] = {
     # The package root only re-exports the public API.
     "__init__": frozenset(
-        {"application", "manifests", "node", "persistence", "training"}
+        {"application", "manifests", "node", "persistence", "telemetry", "training"}
     ),
     "application": frozenset(
         {"application", "manifests", "membership", "persistence", "runtime", "training"}

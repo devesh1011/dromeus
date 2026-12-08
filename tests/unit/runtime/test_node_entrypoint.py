@@ -485,6 +485,77 @@ def test_node_resumes_the_unfinished_run_in_its_output_dir(
     ]
 
 
+def test_node_run_hands_progress_to_on_progress_before_returning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dromeus.application import LocalData
+    from dromeus.node import Node
+    from dromeus.runtime import NodeRunResult
+    from dromeus.telemetry.progress import NodeStarted, Progress, RunCompleted
+
+    draft = _installed_plan(tmp_path)
+    manifest = sealed_for(draft)
+    invitation = create_invitation(draft=draft, initiator_public_key="peer-0")
+    config = _participant_config(tmp_path)
+    config.invitation_path.write_text(invitation.model_dump_json(), encoding="utf-8")
+
+    class FakeTransport:
+        def __init__(self, config: object) -> None:
+            pass
+
+        async def local_public_key(self) -> str:
+            return "peer-1"
+
+        async def topology(self) -> dict[str, object]:
+            return {}
+
+    class FakeRuntime:
+        def __init__(self, **kwargs: object) -> None:
+            self.event_sink = kwargs["event_sink"]
+
+        async def run_to_completion(self, **kwargs: object) -> NodeRunResult:
+            result = NodeRunResult(
+                formation=FormationResult(
+                    manifest=manifest,
+                    manifest_hash="a" * 64,
+                    checkpoint_path=tmp_path / "initial.safetensors",
+                ),
+                commits=(),
+            )
+            hook = cast(
+                Callable[[NodeRunResult], Awaitable[None]], kwargs["completion_hook"]
+            )
+            await hook(result)
+            return result
+
+    class FakePreparedTraining:
+        tensor_schema = None
+
+        def validate_draft(self, draft: DraftRunSpec) -> None:
+            pass
+
+    def prepare_task(**kwargs: object) -> FakePreparedTraining:
+        return FakePreparedTraining()
+
+    monkeypatch.setattr(node_module, "AXLTransport", FakeTransport)
+    monkeypatch.setattr(node_module, "NodeRuntime", FakeRuntime)
+    monkeypatch.setattr(node_module, "prepare_task", prepare_task)
+    seen: list[Progress] = []
+
+    asyncio.run(
+        Node(config).run(
+            cast(TrainingTask, object()),
+            data=cast(LocalData, object()),
+            on_progress=seen.append,
+        )
+    )
+
+    assert seen == [
+        NodeStarted(run_id=draft.run_id, role="participant"),
+        RunCompleted(committed_rounds=manifest.round_count),
+    ]
+
+
 @pytest.mark.parametrize(
     ("stored", "message"),
     [("complete", "already complete"), ("other plan", "different plan")],

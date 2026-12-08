@@ -58,6 +58,7 @@ from dromeus.telemetry.events import (
 )
 from dromeus.telemetry.liveness import hold_node_lock
 from dromeus.telemetry.metrics import JsonlMetricsPublisher
+from dromeus.telemetry.progress import Progress, ProgressSink
 from dromeus.training.task import TrainingTask
 from dromeus.transport.axl import AXLBridgeConfig, AXLTransport
 from dromeus.transport.interface import TransportError
@@ -84,10 +85,7 @@ class NodeConfig(BaseModel):
 
     @model_validator(mode="after")
     def join_window_is_initiator_only(self) -> Self:
-        if (
-            self.join_window_seconds is not None
-            and self.role is not NodeRole.INITIATOR
-        ):
+        if self.join_window_seconds is not None and self.role is not NodeRole.INITIATOR:
             raise ValueError("join_window_seconds applies to the initiator only")
         return self
 
@@ -142,8 +140,22 @@ class Node:
     def from_file(cls, path: Path | str) -> Node:
         return cls(load_node_config(Path(path)))
 
-    async def run(self, task: TrainingTask, *, data: LocalData) -> RunResult:
+    async def run(
+        self,
+        task: TrainingTask,
+        *,
+        data: LocalData,
+        on_progress: Callable[[Progress], None] | None = None,
+    ) -> RunResult:
         """Join the group, train every round, and return when the run completes.
+
+        `on_progress`, if given, is called with each progress event as it
+        happens: the node starting, the group forming, every committed round
+        (`RoundCommitted`, with its loss), the consensus distance, then
+        `RunCompleted` or `RunFailed`. These are the events `dromeus watch`
+        shows. It is called from a background thread, one event at a time and
+        in order, and every event is delivered before `run` returns or raises.
+        If it raises, the error is printed once and the run continues.
 
         Before contacting AXL, checks the plan against this task and against
         the installed Dromeus and PyTorch versions.
@@ -159,6 +171,7 @@ class Node:
             prepare_training=lambda draft: prepare_task(
                 draft=draft, task=task, data=data
             ),
+            on_progress=on_progress,
         )
         return RunResult(
             run_id=result.formation.manifest.run_id,
@@ -174,6 +187,7 @@ async def run_node(
     training_decorator: TrainingDecorator | None = None,
     on_ready: Callable[[FormationResult, str, EventSink], None | Awaitable[None]]
     | None = None,
+    on_progress: Callable[[Progress], None] | None = None,
 ) -> NodeRunResult:
     """Run a developer-supplied workload; this module never selects models or data.
 
@@ -181,12 +195,26 @@ async def run_node(
     can tell when it stops, even without a logged result.
     """
     with hold_node_lock(config.output_dir):
-        return await _run_node(
-            config,
-            prepare_training=prepare_training,
-            training_decorator=training_decorator,
-            on_ready=on_ready,
-        )
+        progress: ProgressSink | None = None
+
+        def open_event_log(sink: JsonlEventSink) -> EventSink:
+            nonlocal progress
+            if on_progress is None:
+                return sink
+            progress = ProgressSink(sink, on_progress)
+            return progress
+
+        try:
+            return await _run_node(
+                config,
+                prepare_training=prepare_training,
+                training_decorator=training_decorator,
+                on_ready=on_ready,
+                open_event_log=open_event_log,
+            )
+        finally:
+            if progress is not None:
+                await asyncio.to_thread(progress.close)
 
 
 async def _run_node(
@@ -196,10 +224,12 @@ async def _run_node(
     training_decorator: TrainingDecorator | None,
     on_ready: Callable[[FormationResult, str, EventSink], None | Awaitable[None]]
     | None,
+    open_event_log: Callable[[JsonlEventSink], EventSink],
 ) -> NodeRunResult:
     draft, event_sink = await asyncio.to_thread(
         _prepare_node_start,
         config,
+        open_event_log,
     )
     check_environment(draft)
     failure = FailureConfig.for_output_dir(config.output_dir)
@@ -237,8 +267,7 @@ async def _run_node(
         expires_at = (
             None
             if config.join_window_seconds is None
-            else datetime.now(UTC)
-            + timedelta(seconds=config.join_window_seconds)
+            else datetime.now(UTC) + timedelta(seconds=config.join_window_seconds)
         )
         invitation = create_invitation(
             draft=draft,
@@ -329,10 +358,11 @@ def _write_invitation(path: Path, invitation: Invitation) -> None:
 
 def _prepare_node_start(
     config: NodeConfig,
-) -> tuple[DraftRunSpec, JsonlEventSink]:
+    open_event_log: Callable[[JsonlEventSink], EventSink],
+) -> tuple[DraftRunSpec, EventSink]:
     draft = load_draft(config.plan_path)
     config.output_dir.mkdir(parents=True, exist_ok=True)
-    event_sink = JsonlEventSink(event_log_path(config.output_dir))
+    event_sink = open_event_log(JsonlEventSink(event_log_path(config.output_dir)))
     emit_event(
         "node_start",
         run_id=draft.run_id,

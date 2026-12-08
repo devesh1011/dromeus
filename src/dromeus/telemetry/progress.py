@@ -5,6 +5,10 @@ few events a live terminal view needs (start, readiness, resume, committed
 rounds, consensus distance, completion or failure) into typed items. Every other
 event is ignored. The CLI only formats these items; the parsing rules live here.
 
+`ProgressSink` delivers the same items to a callback while the node runs
+(`Node.run(..., on_progress=...)`), parsed from the very records it writes to
+the log, so a callback and `dromeus watch` always see the same progress.
+
 A node restarted to resume a failed run appends to the same log, so a log can
 hold a failure followed by a new start.
 """
@@ -12,14 +16,19 @@ hold a failure followed by a new start.
 from __future__ import annotations
 
 import json
+import sys
 import time
+import traceback
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Thread
 from typing import TypeAlias, cast
 
 from dromeus.errors import ConfigError
+from dromeus.telemetry.events import EventSink
 
 _CHUNK_BYTES = 64 * 1024
 _ROUND_SECONDS_FIELDS = (
@@ -33,12 +42,16 @@ _ROUND_SECONDS_FIELDS = (
 
 @dataclass(frozen=True, slots=True)
 class NodeStarted:
+    """The node started and checked its plan; it has not contacted the group yet."""
+
     run_id: str
-    role: str
+    role: str  # "initiator" or "participant"
 
 
 @dataclass(frozen=True, slots=True)
 class NodeReady:
+    """The group formed and agreed on the sealed run manifest."""
+
     run_id: str
     manifest_hash: str
 
@@ -60,27 +73,35 @@ class RunResumed:
 
 @dataclass(frozen=True, slots=True)
 class RoundCommitted:
-    round_id: int
-    peer_id: str | None  # None: the node sat out the round
-    local_loss: float | None
-    metrics: dict[str, float]
+    """This node trained a round, exchanged its update and saved a checkpoint."""
+
+    round_id: int  # counts from 0
+    peer_id: str | None  # this round's peer; None: the node sat out the round
+    local_loss: float | None  # training loss on this node's own records
+    metrics: dict[str, float]  # the task's evaluation metrics, if it has any
     round_seconds: float
-    encoded_bytes: int | None
+    encoded_bytes: int | None  # size of the update this node sent
 
 
 @dataclass(frozen=True, slots=True)
 class ConsensusMeasured:
+    """How far apart the nodes' models were after `round_id`."""
+
     round_id: int
     normalized_rms: float
 
 
 @dataclass(frozen=True, slots=True)
 class RunCompleted:
+    """Every round is committed."""
+
     committed_rounds: int
 
 
 @dataclass(frozen=True, slots=True)
 class RunFailed:
+    """The run stopped with an error; `run` raises it next."""
+
     error: str
     round_id: int | None
 
@@ -224,6 +245,52 @@ def _open_log(path: Path, *, follow: bool, poll_seconds: float) -> BufferedReade
             time.sleep(poll_seconds)
 
 
+class ProgressSink:
+    """An event sink that also hands each progress item to a callback.
+
+    Records go to the wrapped sink (the node's event log) first. Items are then
+    queued for one delivery thread, which calls the callback in log order, so a
+    slow callback never delays training or the log. `close` waits until every
+    queued item is delivered. If the callback raises, the traceback is printed
+    to stderr once and the callback is not called again; the run continues.
+    """
+
+    def __init__(self, sink: EventSink, callback: Callable[[Progress], None]) -> None:
+        self._sink = sink
+        self._callback = callback
+        self._queue: SimpleQueue[Progress | None] = SimpleQueue()
+        self._thread = Thread(
+            target=self._deliver, name="dromeus-progress", daemon=True
+        )
+        self._thread.start()
+
+    def append(self, record: Mapping[str, object]) -> None:
+        self._sink.append(record)
+        item = parse_progress(record)
+        if item is not None:
+            self._queue.put(item)
+
+    def close(self) -> None:
+        self._queue.put(None)
+        self._thread.join()
+
+    def _deliver(self) -> None:
+        broken = False
+        while (item := self._queue.get()) is not None:
+            if broken:
+                continue
+            try:
+                self._callback(item)
+            except Exception:
+                broken = True
+                print(
+                    "dromeus: on_progress raised; it will not be called again "
+                    "(the run continues):",
+                    file=sys.stderr,
+                )
+                traceback.print_exc(file=sys.stderr)
+
+
 def _parse_line(line: bytes) -> Progress | None:
     try:
         value = cast(object, json.loads(line.decode("utf-8")))
@@ -313,6 +380,7 @@ __all__ = [
     "NodeReady",
     "NodeStarted",
     "Progress",
+    "ProgressSink",
     "ResumeStarted",
     "RoundCommitted",
     "RunCompleted",

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from dromeus.errors import ConfigError
-from dromeus.telemetry.events import event_record
+from dromeus.telemetry.events import JsonlEventSink, event_record
 from dromeus.telemetry.evidence import (
     ConsensusObservationEvidence,
     RoundMetricsEvidence,
@@ -21,6 +21,7 @@ from dromeus.telemetry.progress import (
     NodeReady,
     NodeStarted,
     Progress,
+    ProgressSink,
     ResumeStarted,
     RoundCommitted,
     RunCompleted,
@@ -504,3 +505,79 @@ def test_follow_ends_at_a_failure_once_the_node_stops(tmp_path: Path) -> None:
     )
     assert list(stopped) == expected  # no "stopped without a result" after it
     assert list(read_progress(path, follow=True, poll_seconds=0.01)) == expected
+
+
+def test_progress_sink_logs_every_record_and_delivers_progress_in_order(
+    tmp_path: Path,
+) -> None:
+    log = _log_path(tmp_path)
+    delivered: list[Progress] = []
+    sink = ProgressSink(JsonlEventSink(log), delivered.append)
+    records = [
+        event_record("node_start", run_id=RUN_ID, role="initiator"),
+        event_record("transfer_begin", run_id=RUN_ID),  # logged, not progress
+        _round_record(),
+        event_record("node_complete", run_id=RUN_ID, committed_rounds=4),
+    ]
+    for record in records:
+        sink.append(record)
+    sink.close()
+
+    assert [json.loads(line)["event"] for line in log.read_text().splitlines()] == [
+        "node_start",
+        "transfer_begin",
+        "round_metrics",
+        "node_complete",
+    ]
+    assert delivered == [
+        NodeStarted(run_id=RUN_ID, role="initiator"),
+        parse_progress(_round_record()),
+        RunCompleted(committed_rounds=4),
+    ]
+
+
+def test_progress_sink_never_lets_a_slow_callback_hold_up_the_log(
+    tmp_path: Path,
+) -> None:
+    release = threading.Event()
+    delivered: list[Progress] = []
+
+    def slow(item: Progress) -> None:
+        release.wait()
+        delivered.append(item)
+
+    log = _log_path(tmp_path)
+    sink = ProgressSink(JsonlEventSink(log), slow)
+    for round_id in range(3):
+        sink.append(_round_record(round_id=round_id))
+    assert len(log.read_text().splitlines()) == 3  # written while the callback waits
+    release.set()
+    sink.close()
+    assert [cast_round(item).round_id for item in delivered] == [0, 1, 2]
+
+
+def test_progress_sink_reports_a_failing_callback_once_and_keeps_logging(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls: list[Progress] = []
+
+    def broken(item: Progress) -> None:
+        calls.append(item)
+        raise ValueError("display bug")
+
+    log = _log_path(tmp_path)
+    sink = ProgressSink(JsonlEventSink(log), broken)
+    for round_id in range(3):
+        sink.append(_round_record(round_id=round_id))
+    sink.close()
+
+    assert len(calls) == 1
+    assert len(log.read_text().splitlines()) == 3
+    error = capsys.readouterr().err
+    assert error.count("on_progress raised") == 1
+    assert "ValueError: display bug" in error
+
+
+def cast_round(item: Progress) -> RoundCommitted:
+    assert isinstance(item, RoundCommitted)
+    return item
