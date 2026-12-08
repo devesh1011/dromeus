@@ -67,9 +67,9 @@ def validate_sealed_draft(
     )
     actual = canonical_hash(draft)
     if actual != manifest.draft_hash:
-        raise PlanError("sealed draft fields do not match the claimed draft hash")
+        raise PlanError("sealed manifest plan fields do not match its plan hash")
     if expected_draft_hash is not None and actual != expected_draft_hash:
-        raise PlanError("sealed draft does not match the expected local draft")
+        raise PlanError("the group formed with a different plan from this node's plan")
 
 
 def update_bundle_digest(metadata: OpaqueUpdateBundleMetadata) -> str:
@@ -127,15 +127,26 @@ def parse_bundle_metadata(path: Path) -> OpaqueUpdateBundleMetadata:
 
 
 def parse_draft_yaml(source: str | bytes | Path) -> DraftRunSpec:
-    """Parse and validate a draft from YAML text or a file path.
+    """Parse and validate a plan from YAML text or a file path.
 
-    Raises `PlanError` for malformed YAML or invalid draft fields.
+    Raises `PlanError` for malformed YAML or invalid plan fields.
     """
     text = source.read_text() if isinstance(source, Path) else source
+    where = f"invalid plan {source}" if isinstance(source, Path) else "invalid plan"
     try:
         return DraftRunSpec.model_validate(yaml.safe_load(text))
-    except (yaml.YAMLError, ValidationError) as error:
-        raise PlanError(f"invalid draft: {error}") from error
+    except yaml.YAMLError as error:
+        raise PlanError(f"{where}: {error}") from error
+    except ValidationError as error:
+        raise PlanError(f"{where}: {_field_errors(error)}") from error
+
+
+def _field_errors(error: ValidationError) -> str:
+    """One `field: problem` entry per error, without echoing the input."""
+    return "; ".join(
+        f"{'.'.join(str(part) for part in item['loc']) or 'plan'}: {item['msg']}"
+        for item in error.errors(include_url=False, include_input=False)
+    )
 
 
 def parse_sealed_json(data: str | bytes) -> SealedManifest:
@@ -148,7 +159,7 @@ def validate_sealed_expectation(
 ) -> None:
     """Reject a formed manifest that differs from machine-local preflight input."""
     if manifest.draft_hash != expectation.draft_hash:
-        raise PlanError("sealed manifest draft does not match expectation")
+        raise PlanError("sealed manifest plan does not match expectation")
     if manifest.participants != expectation.participants:
         raise PlanError("sealed manifest membership does not match expectation")
     if manifest.initial_checkpoint_hash != expectation.initial_checkpoint_hash:

@@ -439,7 +439,7 @@ def test_actual_sealed_policy_is_checked_before_ready_and_build(
     else:
         value["round_count"] += 1
     changed = SealedManifest.model_validate(value)
-    with pytest.raises(ReadyValidationError, match="draft"):
+    with pytest.raises(ReadyValidationError, match="plan"):
         validate_ready(
             manifest=changed,
             local_public_key="peer-0",
@@ -448,7 +448,7 @@ def test_actual_sealed_policy_is_checked_before_ready_and_build(
             checkpoint_hash=changed.initial_checkpoint_hash,
             local_tensor_schema=local.trainer.tensor_schema,
         )
-    with pytest.raises(ValueError, match="draft"):
+    with pytest.raises(ValueError, match="plan"):
         workload.build_config(
             result=FormationResult(
                 changed, canonical_hash(changed), result.checkpoint_path

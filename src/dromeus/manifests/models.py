@@ -565,7 +565,7 @@ class DraftRunSpec(DomainModel):
         if self.algorithm_id != NOLOCO_ALGORITHM_ID:
             raise ValueError("manifest requires the noloco algorithm")
         if self.environment.model_definition_hash != self.model_definition_hash:
-            raise ValueError("environment model hash does not match draft")
+            raise ValueError("environment model hash does not match the plan")
         if self.training.task_definition_hash != self.dataset.definition_hash:
             raise ValueError("training task definition must match dataset contract")
         if self.privacy is not None:

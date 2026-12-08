@@ -451,7 +451,8 @@ def test_malformed_draft_is_an_input_error(
 
     err = capsys.readouterr().err
     assert code == ExitCode.INVALID_INPUT
-    assert "invalid draft" in err
+    assert f"invalid plan {draft}" in err
+    assert "DraftRunSpec" not in err
     assert "loss_definition_hash" in err
 
 

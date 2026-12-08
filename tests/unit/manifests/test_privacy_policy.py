@@ -34,5 +34,5 @@ def test_sealed_draft_rejects_changed_private_policy() -> None:
     tampered = sealed.model_copy(
         update={"privacy": sealed.privacy.model_copy(update={"noise_multiplier": 2})}
     )
-    with pytest.raises(ValueError, match="sealed draft fields"):
+    with pytest.raises(ValueError, match="sealed manifest plan fields"):
         validate_sealed_draft(tampered)

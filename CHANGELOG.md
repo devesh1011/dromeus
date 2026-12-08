@@ -34,6 +34,10 @@ their formats.
 - New dependency: `tqdm`, for that progress bar. Only the command line uses it.
 - `NodeStarted` carries `num_rounds`, the plan's round count, and the node's
   `node_start` event records it.
+- Errors about the plan say "plan" instead of "draft". An invalid plan file is
+  named and each bad field listed once (`invalid plan plan.yaml: local_steps:
+  Field required`), instead of a full validation report that repeated the
+  file's contents for every field.
 
 ## 0.4.0rc5 (2026-12-07)
 

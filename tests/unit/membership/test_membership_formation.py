@@ -288,7 +288,7 @@ def test_altered_sealed_policy_never_reaches_ready(
                         )
                     ),
                 )
-            with pytest.raises(FormationError, match="draft"):
+            with pytest.raises(FormationError, match="plan"):
                 await asyncio.wait_for(
                     participant.join(invitation=invitation), timeout=2
                 )

@@ -53,5 +53,5 @@ def test_validated_digit_policy_survives_deployment_loading(tmp_path: Path) -> N
     tampered = sealed.model_copy(
         update={"divergence_detection": DivergencePolicy.model_validate(changed)}
     )
-    with pytest.raises(ValueError, match="sealed draft fields"):
+    with pytest.raises(ValueError, match="sealed manifest plan fields"):
         validate_sealed_draft(tampered)
