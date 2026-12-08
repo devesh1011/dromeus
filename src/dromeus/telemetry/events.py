@@ -10,7 +10,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
-from typing import Protocol
+from typing import Protocol, cast
+
+from pydantic import BaseModel
 
 
 class EventSink(Protocol):
@@ -84,6 +86,22 @@ def emit_event(
         pass
 
 
+def append_record(sink: EventSink | None, record: BaseModel) -> bool:
+    """Write one typed record (lifecycle or evidence) without ever raising.
+
+    Returns whether the sink accepted it; telemetry never stops a run.
+    """
+    if sink is None:
+        return False
+    try:
+        sink.append(
+            cast(dict[str, object], record.model_dump(mode="json", exclude_none=True))
+        )
+    except Exception:
+        return False
+    return True
+
+
 def event_record(
     event: str,
     *,
@@ -117,7 +135,13 @@ def event_record(
     return record
 
 
-__all__ = ["EventSink", "JsonlEventSink", "emit_event", "event_record"]
+__all__ = [
+    "EventSink",
+    "JsonlEventSink",
+    "append_record",
+    "emit_event",
+    "event_record",
+]
 
 
 class BoundedEventSink:

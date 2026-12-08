@@ -5,6 +5,7 @@ import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -15,6 +16,15 @@ from dromeus.telemetry.evidence import (
     RoundMetricsEvidence,
     RunFailedEvidence,
     evidence_record,
+)
+from dromeus.telemetry.lifecycle import (
+    FormationFailedRecord,
+    LifecycleRecord,
+    NodeCompleteRecord,
+    NodeReadyRecord,
+    NodeStartRecord,
+    ResumeStartedRecord,
+    RunResumedRecord,
 )
 from dromeus.telemetry.progress import (
     ConsensusMeasured,
@@ -33,6 +43,64 @@ from dromeus.telemetry.progress import (
 
 RUN_ID = "run-1"
 MANIFEST = "a" * 64
+NODE = "peer-0"
+
+
+def _record(record: LifecycleRecord | RunFailedEvidence) -> dict[str, object]:
+    return cast(dict[str, object], record.model_dump(mode="json", exclude_none=True))
+
+
+def _start(pytorch_build: str = "2.13.0") -> dict[str, object]:
+    return _record(
+        NodeStartRecord(
+            run_id=RUN_ID, role="initiator", num_rounds=3, pytorch_build=pytorch_build
+        )
+    )
+
+
+def _ready() -> dict[str, object]:
+    return _record(NodeReadyRecord(run_id=RUN_ID, node_id=NODE, manifest_hash=MANIFEST))
+
+
+def _resume_started(incarnation: int) -> dict[str, object]:
+    return _record(
+        ResumeStartedRecord(
+            run_id=RUN_ID, node_id=NODE, manifest_hash=MANIFEST, incarnation=incarnation
+        )
+    )
+
+
+def _run_resumed(round_id: int) -> dict[str, object]:
+    return _record(
+        RunResumedRecord(
+            run_id=RUN_ID,
+            node_id=NODE,
+            manifest_hash=MANIFEST,
+            incarnation=1,
+            round_id=round_id,
+            prepared_round=round_id,
+            prepared_kept=False,
+        )
+    )
+
+
+def _complete(committed_rounds: int) -> dict[str, object]:
+    return _record(
+        NodeCompleteRecord(
+            run_id=RUN_ID,
+            node_id=NODE,
+            manifest_hash=MANIFEST,
+            committed_rounds=committed_rounds,
+        )
+    )
+
+
+def _formation_failed() -> dict[str, object]:
+    return _record(
+        FormationFailedRecord(
+            run_id=RUN_ID, error="formation control deadline exceeded"
+        )
+    )
 
 
 def _round_record(**updates: object) -> dict[str, object]:
@@ -91,45 +159,18 @@ def _log_path(output_dir: Path) -> Path:
 
 
 def test_parse_maps_lifecycle_events() -> None:
-    assert parse_progress(
-        event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3)
-    ) == NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3)
-    assert parse_progress(
-        event_record("node_ready", run_id=RUN_ID, manifest_hash=MANIFEST, node_id="p0")
-    ) == NodeReady(run_id=RUN_ID, manifest_hash=MANIFEST)
-    assert parse_progress(
-        event_record(
-            "node_complete",
-            run_id=RUN_ID,
-            manifest_hash=MANIFEST,
-            node_id="p0",
-            committed_rounds=3,
-        )
-    ) == RunCompleted(committed_rounds=3)
+    assert parse_progress(_start()) == NodeStarted(
+        run_id=RUN_ID, role="initiator", num_rounds=3
+    )
+    assert parse_progress(_ready()) == NodeReady(run_id=RUN_ID, manifest_hash=MANIFEST)
+    assert parse_progress(_complete(3)) == RunCompleted(committed_rounds=3)
 
 
 def test_parse_maps_resume_events() -> None:
-    assert parse_progress(
-        event_record(
-            "resume_started",
-            run_id=RUN_ID,
-            peer_id="p0",
-            manifest_hash=MANIFEST,
-            incarnation=2,
-        )
-    ) == ResumeStarted(run_id=RUN_ID, incarnation=2)
-    assert parse_progress(
-        event_record(
-            "run_resumed",
-            run_id=RUN_ID,
-            manifest_hash=MANIFEST,
-            node_id="p0",
-            incarnation=2,
-            round_id=4,
-            prepared_round=4,
-            prepared_kept=False,
-        )
-    ) == RunResumed(round_id=4)
+    assert parse_progress(_resume_started(2)) == ResumeStarted(
+        run_id=RUN_ID, incarnation=2
+    )
+    assert parse_progress(_run_resumed(4)) == RunResumed(round_id=4)
 
 
 def test_parse_round_metrics_sums_timing_and_keeps_fields() -> None:
@@ -196,14 +237,8 @@ def test_parse_run_failed_from_run_or_formation_failure() -> None:
             }
         )
     )
-    formation_failed = event_record(
-        "formation_failed",
-        run_id=RUN_ID,
-        error="formation control deadline exceeded",
-    )
-
     assert parse_progress(run_failed) == RunFailed(error="peer timed out", round_id=3)
-    assert parse_progress(formation_failed) == RunFailed(
+    assert parse_progress(_formation_failed()) == RunFailed(
         error="formation control deadline exceeded", round_id=None
     )
 
@@ -238,7 +273,7 @@ def test_parse_run_failed_from_run_or_formation_failure() -> None:
         ),
         pytest.param({**_round_record(), "round_id": None}, id="round-null-id"),
         pytest.param(
-            event_record("node_complete", run_id=RUN_ID, committed_rounds="3"),
+            {**_complete(3), "committed_rounds": "3"},
             id="complete-string-count",
         ),
         pytest.param(
@@ -246,7 +281,7 @@ def test_parse_run_failed_from_run_or_formation_failure() -> None:
             id="consensus-missing-rms",
         ),
         pytest.param(
-            event_record("formation_failed", run_id=RUN_ID, error=7),
+            {**_formation_failed(), "error": 7},
             id="failure-error-not-string",
         ),
         pytest.param(
@@ -284,13 +319,13 @@ def test_non_follow_read_stops_at_terminal_event_and_skips_noise(
     path.write_bytes(
         b"".join(
             [
-                _line(event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3)),
+                _line(_start()),
                 _line(event_record("divergence_status", run_id=RUN_ID)),
                 b"not json\n",
                 b"[1, 2]\n",
                 b"\n",
                 _line(_round_record()),
-                _line(event_record("node_complete", run_id=RUN_ID, committed_rounds=1)),
+                _line(_complete(1)),
                 _line(_round_record(round_id=4)),
             ]
         )
@@ -299,7 +334,7 @@ def test_non_follow_read_stops_at_terminal_event_and_skips_noise(
     items = list(read_progress(path, follow=False))
 
     assert items == [
-        NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
+        NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
         RoundCommitted(
             round_id=3,
             peer_id="peer-1",
@@ -316,7 +351,7 @@ def test_non_follow_read_reaches_eof_without_terminal_event(tmp_path: Path) -> N
     path = _log_path(tmp_path)
     path.parent.mkdir(parents=True)
     path.write_bytes(
-        _line(event_record("node_ready", run_id=RUN_ID, manifest_hash=MANIFEST))
+        _line(_ready())
     )
 
     assert list(read_progress(path, follow=False)) == [
@@ -329,12 +364,12 @@ def test_non_follow_read_leaves_unterminated_last_line_unparsed(
 ) -> None:
     path = _log_path(tmp_path)
     path.parent.mkdir(parents=True)
-    complete = _line(event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3))
+    complete = _line(_start())
     partial = _line(_consensus_record())[:-1]
     path.write_bytes(complete + partial)
 
     assert list(read_progress(path, follow=False)) == [
-        NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3)
+        NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3)
     ]
 
 
@@ -352,12 +387,12 @@ def test_follow_waits_for_late_file_and_yields_items_split_across_writes(
 ) -> None:
     path = _log_path(tmp_path)
     lines = [
-        _line(event_record("node_start", run_id=RUN_ID, role="répliques", num_rounds=3)),
+        _line(_start(pytorch_build="2.13.0+répliques")),
         b"not json\n",
-        _line(event_record("node_ready", run_id=RUN_ID, manifest_hash=MANIFEST)),
+        _line(_ready()),
         _line(_round_record()),
         _line(_consensus_record()),
-        _line(event_record("node_complete", run_id=RUN_ID, committed_rounds=1)),
+        _line(_complete(1)),
         _line(_round_record(round_id=4)),
     ]
     payload = b"".join(lines)
@@ -401,7 +436,7 @@ def test_follow_waits_for_late_file_and_yields_items_split_across_writes(
     assert not reader.is_alive(), "follow mode did not stop at node_complete"
     assert errors == []
     assert received == [
-        NodeStarted(run_id=RUN_ID, role="répliques", num_rounds=3),
+        NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
         NodeReady(run_id=RUN_ID, manifest_hash=MANIFEST),
         RoundCommitted(
             round_id=3,
@@ -421,7 +456,7 @@ def test_follow_stops_when_the_node_exits_without_a_terminal_event(
 ) -> None:
     path = tmp_path / "dromeus.jsonl"
     path.write_text(
-        json.dumps(event_record("node_start", run_id=RUN_ID, role="initiator", num_rounds=3)) + "\n"
+        json.dumps(_start()) + "\n"
     )
 
     items = list(
@@ -456,7 +491,17 @@ def test_follow_reads_what_the_node_logged_before_it_stopped(tmp_path: Path) -> 
 
 
 def _failed_record(round_id: int = 3) -> dict[str, object]:
-    return event_record("run_failed", run_id=RUN_ID, round_id=round_id, error="lost")
+    return _record(
+        RunFailedEvidence(
+            run_id=RUN_ID,
+            manifest_hash=MANIFEST,
+            node_id=NODE,
+            message_id=f"run-failed-{round_id}",
+            round_id=round_id,
+            error_type="PairCommitError",
+            error="lost",
+        )
+    )
 
 
 def test_read_continues_past_a_failure_when_the_node_restarted(
@@ -464,12 +509,12 @@ def test_read_continues_past_a_failure_when_the_node_restarted(
 ) -> None:
     path = tmp_path / "dromeus.jsonl"
     records = [
-        event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3),
+        _start(),
         _failed_record(),
-        event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3),
-        event_record("resume_started", run_id=RUN_ID, incarnation=1),
-        event_record("run_resumed", run_id=RUN_ID, round_id=3),
-        event_record("node_complete", run_id=RUN_ID, committed_rounds=5),
+        _start(),
+        _resume_started(1),
+        _run_resumed(3),
+        _complete(5),
     ]
     path.write_bytes(b"".join(_line(record) for record in records))
 
@@ -480,9 +525,9 @@ def test_read_continues_past_a_failure_when_the_node_restarted(
             )
         )
         assert items == [
-            NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
+            NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
             RunFailed(error="lost", round_id=3),
-            NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
+            NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
             ResumeStarted(run_id=RUN_ID, incarnation=1),
             RunResumed(round_id=3),
             RunCompleted(committed_rounds=5),
@@ -492,11 +537,11 @@ def test_read_continues_past_a_failure_when_the_node_restarted(
 def test_follow_ends_at_a_failure_once_the_node_stops(tmp_path: Path) -> None:
     path = tmp_path / "dromeus.jsonl"
     path.write_bytes(
-        _line(event_record("node_start", run_id=RUN_ID, role="peer", num_rounds=3))
+        _line(_start())
         + _line(_failed_record())
     )
     expected = [
-        NodeStarted(run_id=RUN_ID, role="peer", num_rounds=3),
+        NodeStarted(run_id=RUN_ID, role="initiator", num_rounds=3),
         RunFailed(error="lost", round_id=3),
     ]
 
@@ -514,10 +559,10 @@ def test_progress_sink_logs_every_record_and_delivers_progress_in_order(
     delivered: list[Progress] = []
     sink = ProgressSink(JsonlEventSink(log), delivered.append)
     records = [
-        event_record("node_start", run_id=RUN_ID, role="initiator", num_rounds=3),
+        _start(),
         event_record("transfer_begin", run_id=RUN_ID),  # logged, not progress
         _round_record(),
-        event_record("node_complete", run_id=RUN_ID, committed_rounds=4),
+        _complete(4),
     ]
     for record in records:
         sink.append(record)

@@ -6,14 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from dromeus.telemetry.events import JsonlEventSink, emit_event
+from dromeus.telemetry.events import JsonlEventSink, append_record, emit_event
 from dromeus.telemetry.evidence import (
     ConsensusSketchSentEvidence,
     EvidenceError,
     EvidenceLog,
     EvidenceRecord,
     RoundMetricsEvidence,
-    append_evidence,
     decode_evidence,
     encode_evidence,
     evidence_record,
@@ -56,7 +55,7 @@ def test_typed_evidence_jsonl_round_trip_ignores_flexible_diagnostics(
     emit_event("debug_detail", sink=sink, run_id="run-1", detail="ignored")
     expected = _round_metrics()
 
-    assert append_evidence(sink, expected)
+    assert append_record(sink, expected)
     log = EvidenceLog.open(
         path,
         run_id="run-1",
@@ -135,11 +134,11 @@ def test_known_evidence_event_without_version_is_rejected(tmp_path: Path) -> Non
 def test_evidence_log_rejects_identity_changes(tmp_path: Path) -> None:
     path = tmp_path / "node.jsonl"
     sink = JsonlEventSink(path)
-    assert append_evidence(
+    assert append_record(
         sink,
         _round_metrics(round_id=2, message_id="metric-peer-0-2"),
     )
-    assert append_evidence(
+    assert append_record(
         sink,
         _round_metrics(node_id="peer-1"),
     )
@@ -161,8 +160,8 @@ def test_evidence_log_rejects_identity_changes(tmp_path: Path) -> None:
 def test_evidence_log_rejects_duplicate_round_identity(tmp_path: Path) -> None:
     path = tmp_path / "node.jsonl"
     sink = JsonlEventSink(path)
-    assert append_evidence(sink, _round_metrics())
-    assert append_evidence(
+    assert append_record(sink, _round_metrics())
+    assert append_record(
         sink,
         _round_metrics(message_id="metric-peer-0-3-duplicate"),
     )
@@ -211,22 +210,22 @@ def test_evidence_log_checks_each_resumed_process_separately(tmp_path: Path) -> 
     path = tmp_path / "node.jsonl"
     sink = JsonlEventSink(path)
     for _ in range(2):
-        assert append_evidence(sink, _round_metrics())
-        assert append_evidence(sink, _transition(1))
+        assert append_record(sink, _round_metrics())
+        assert append_record(sink, _transition(1))
         emit_event("run_resumed", run_id="run-1", round_id=3, sink=sink)
 
     log = EvidenceLog.open(path, run_id="run-1", manifest_hash="a" * 64)
 
     assert len(log.records) == 4
-    assert append_evidence(sink, _transition(2))
-    assert append_evidence(sink, _transition(1))
+    assert append_record(sink, _transition(2))
+    assert append_record(sink, _transition(1))
     with pytest.raises(EvidenceError, match="unordered detector transition"):
         EvidenceLog.open(path, run_id="run-1", manifest_hash="a" * 64)
 
 
 def test_best_effort_evidence_write_contains_sink_failure() -> None:
-    assert not append_evidence(_FailingSink(), _round_metrics())
-    assert not append_evidence(None, _round_metrics())
+    assert not append_record(_FailingSink(), _round_metrics())
+    assert not append_record(None, _round_metrics())
 
 
 def test_detector_evidence_round_trips_and_rejects_unknown_fields() -> None:
@@ -324,10 +323,10 @@ def test_individual_distance_evidence_roundtrip_and_duplicate_rejection(
             decode_evidence(json.dumps({**evidence_record(record), **update}))
     path = tmp_path / "individual.jsonl"
     sink = JsonlEventSink(path)
-    assert append_evidence(sink, record)
+    assert append_record(sink, record)
     assert EvidenceLog.open(path, run_id="run-1", manifest_hash="a" * 64).records == (
         record,
     )
-    assert append_evidence(sink, record)
+    assert append_record(sink, record)
     with pytest.raises(EvidenceError, match="duplicate evidence round"):
         EvidenceLog.open(path, run_id="run-1", manifest_hash="a" * 64)

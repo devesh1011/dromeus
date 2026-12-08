@@ -163,7 +163,7 @@ restart every node with the same command to continue (see
 
 ## What happens in a round
 
-Your optimizer performs `local_steps` steps on the node's own batches. Dromeus then
+Your optimizer performs `steps_per_round` steps on the node's own batches. Dromeus then
 computes NoLoCo's outer gradient from the fast and slow weights, exchanges the
 outer gradient and slow weights with this round's peer, and applies the outer
 momentum and correction. Each committed round is recorded as a `round_metrics`

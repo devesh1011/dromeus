@@ -42,7 +42,13 @@ from dromeus.protocol.models import (
     ResumeMessage,
     StartMessage,
 )
-from dromeus.telemetry.events import EventSink, emit_event
+from dromeus.telemetry.events import EventSink, append_record
+from dromeus.telemetry.lifecycle import (
+    FormationCompletedRecord,
+    FormationFailedRecord,
+    FormationStartedRecord,
+    ResumeStartedRecord,
+)
 from dromeus.transport.envelope_sender import UNSEALED_MANIFEST_HASH, EnvelopeSender
 from dromeus.transport.interface import AsyncTransport
 from dromeus.transport.outbound_scheduler import OutboundScheduler, Priority
@@ -223,12 +229,11 @@ class FormationProtocol:
     ) -> FormationResult:
         """Admit joins until the group is full; refuse joins after enrollment closes."""
         local_key = await self._transport.local_public_key()
-        emit_event(
-            "formation_started",
-            run_id=self._draft.run_id,
-            peer_id=local_key,
-            role="initiator",
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            FormationStartedRecord(
+                run_id=self._draft.run_id, node_id=local_key, role="initiator"
+            ),
         )
         invitation = create_invitation(
             draft=self._draft,
@@ -372,12 +377,11 @@ class FormationProtocol:
             manifest_hash=manifest_hash,
             checkpoint_path=checkpoint_path,
         )
-        emit_event(
-            "formation_completed",
-            run_id=manifest.run_id,
-            peer_id=local_key,
-            manifest_hash=manifest_hash,
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            FormationCompletedRecord(
+                run_id=manifest.run_id, node_id=local_key, manifest_hash=manifest_hash
+            ),
         )
         self._formation_complete = True
         return result
@@ -395,12 +399,11 @@ class FormationProtocol:
         if invitation.expected_participant_count != self._draft.num_nodes:
             raise FormationError("invitation participant count does not match plan")
         local_key = await self._transport.local_public_key()
-        emit_event(
-            "formation_started",
-            run_id=self._draft.run_id,
-            peer_id=local_key,
-            role="participant",
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            FormationStartedRecord(
+                run_id=self._draft.run_id, node_id=local_key, role="participant"
+            ),
         )
         initiator = invitation.initiator_public_key
 
@@ -510,12 +513,11 @@ class FormationProtocol:
             manifest_hash=manifest_hash,
             checkpoint_path=checkpoint.path,
         )
-        emit_event(
-            "formation_completed",
-            run_id=manifest.run_id,
-            peer_id=local_key,
-            manifest_hash=manifest_hash,
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            FormationCompletedRecord(
+                run_id=manifest.run_id, node_id=local_key, manifest_hash=manifest_hash
+            ),
         )
         self._formation_complete = True
         return result
@@ -540,13 +542,14 @@ class FormationProtocol:
         if local_key not in members:
             raise FormationError("local node is not a member of the stored run")
         manifest_hash = canonical_hash(manifest)
-        emit_event(
-            "resume_started",
-            run_id=manifest.run_id,
-            peer_id=local_key,
-            manifest_hash=manifest_hash,
-            incarnation=incarnation,
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            ResumeStartedRecord(
+                run_id=manifest.run_id,
+                node_id=local_key,
+                manifest_hash=manifest_hash,
+                incarnation=incarnation,
+            ),
         )
         # Round messages from members that resume first may arrive meanwhile.
         self._receiver.set_current_round(report.confirmed_round + 1)
@@ -572,12 +575,11 @@ class FormationProtocol:
                     f"resume: {len(peers - reports.keys())} of {len(peers)} other "
                     f"member(s) did not restart within {timeout_seconds:g} s: {absent}"
                 )
-        emit_event(
-            "formation_completed",
-            run_id=manifest.run_id,
-            peer_id=local_key,
-            manifest_hash=manifest_hash,
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            FormationCompletedRecord(
+                run_id=manifest.run_id, node_id=local_key, manifest_hash=manifest_hash
+            ),
         )
         self._formation_complete = True
         result = FormationResult(
@@ -845,11 +847,9 @@ class FormationProtocol:
     def _fail_formation(
         self, message: str, cause: BaseException | None = None
     ) -> NoReturn:
-        emit_event(
-            "formation_failed",
-            run_id=self._draft.run_id,
-            error=message,
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            FormationFailedRecord(run_id=self._draft.run_id, error=message),
         )
         raise FormationError(message) from cause
 

@@ -13,11 +13,10 @@ from dromeus.telemetry.divergence import (
     DetectorTransition,
     DivergenceDetector,
 )
-from dromeus.telemetry.events import BoundedEventSink, EventSink
+from dromeus.telemetry.events import BoundedEventSink, EventSink, append_record
 from dromeus.telemetry.evidence import (
     DivergenceStatusEvidence,
     EvidenceRecord,
-    append_evidence,
 )
 
 
@@ -67,7 +66,7 @@ class DivergenceMonitor:
         self._delivery.start()
 
     def _enqueue(self, record: EvidenceRecord) -> None:
-        append_evidence(self._delivery, record)
+        append_record(self._delivery, record)
 
     def observe(self, observation: ConsensusObservation) -> None:
         """Feed one observation; the runtime records the observation itself."""

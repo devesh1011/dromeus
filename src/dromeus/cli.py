@@ -204,6 +204,12 @@ def _run(args: argparse.Namespace) -> ExitCode:
         f"run {result.run_id} complete: {result.committed_rounds} rounds committed, "
         f"manifest {result.manifest_hash}"
     )
+    if result.events_dropped:
+        print(
+            f"dromeus: {result.events_dropped} event log record(s) were dropped "
+            "because the log could not keep up; the log and watch miss them",
+            file=sys.stderr,
+        )
     return ExitCode.OK
 
 

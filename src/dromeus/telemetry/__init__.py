@@ -10,7 +10,12 @@ from dromeus.telemetry.consensus import (
     LiveConsensusTelemetry,
     count_sketch,
 )
-from dromeus.telemetry.events import EventSink, JsonlEventSink, emit_event
+from dromeus.telemetry.events import (
+    EventSink,
+    JsonlEventSink,
+    append_record,
+    emit_event,
+)
 from dromeus.telemetry.evidence import (
     EVIDENCE_VERSION,
     ConsensusObservationEvidence,
@@ -21,7 +26,6 @@ from dromeus.telemetry.evidence import (
     RoundMetricsEvidence,
     RunFailedEvidence,
     TransferMessageSentEvidence,
-    append_evidence,
     decode_evidence,
     encode_evidence,
 )
@@ -53,7 +57,7 @@ __all__ = [
     "RoundTiming",
     "RunFailedEvidence",
     "TransferMessageSentEvidence",
-    "append_evidence",
+    "append_record",
     "count_sketch",
     "decode_evidence",
     "emit_event",

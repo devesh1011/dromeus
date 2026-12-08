@@ -31,7 +31,6 @@ from dromeus.manifests.models import (
     TransferId,
 )
 from dromeus.telemetry.consensus import ConsensusObservation
-from dromeus.telemetry.events import EventSink
 
 EVIDENCE_VERSION = 3
 
@@ -396,16 +395,6 @@ def decode_evidence(data: bytes | str) -> EvidenceRecord:
         raise EvidenceError("evidence record is invalid") from error
 
 
-def append_evidence(sink: EventSink | None, record: EvidenceRecord) -> bool:
-    """Best-effort evidence write that never propagates sink failures."""
-    if sink is None:
-        return False
-    try:
-        sink.append(evidence_record(record))
-    except Exception:
-        return False
-    return True
-
 
 def _json_object(data: bytes | str) -> dict[str, object]:
     try:
@@ -439,7 +428,6 @@ __all__ = [
     "RoundMetricsEvidence",
     "RunFailedEvidence",
     "TransferMessageSentEvidence",
-    "append_evidence",
     "decode_evidence",
     "encode_evidence",
     "evidence_record",

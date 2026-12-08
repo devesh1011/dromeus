@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -412,21 +414,10 @@ async def _test_runtime_persists_and_broadcasts_failure_before_run(
     blocked_artifact_parent.write_text("not a directory", encoding="utf-8")
     nodes: list[NodeRuntime] = []
     for index, transport in enumerate(transports):
-        trainer = RuntimeTrainer()
         run_store = (
             FailingRunStore(tmp_path / f"run-{index}")
             if persistence_fails and index == 0
             else RunStore(tmp_path / f"run-{index}")
-        )
-        training = (
-            None
-            if index == 0
-            else TrainingConfig(
-                algorithm=build_algorithm(manifest=manifest, trainer=trainer),
-                load_checkpoint=trainer.load_checkpoint,
-                run_store=run_store,
-                artifact_root=tmp_path / f"rounds-{index}",
-            )
         )
         nodes.append(
             NodeRuntime(
@@ -435,7 +426,6 @@ async def _test_runtime_persists_and_broadcasts_failure_before_run(
                 environment=manifest.environment,
                 dataset=manifest.dataset,
                 artifact_root=tmp_path / f"artifacts-{index}",
-                training=training,
                 failure=FailureConfig(
                     run_store=run_store,
                     artifact_root=(
@@ -514,3 +504,145 @@ async def _test_runtime_persists_and_broadcasts_failure_before_run(
             }
     finally:
         await asyncio.gather(*(node.stop() for node in nodes))
+
+
+class _Log:
+    def __init__(self, seconds_per_record: float = 0.0) -> None:
+        self.records: list[Mapping[str, object]] = []
+        self._seconds = seconds_per_record
+
+    def append(self, record: Mapping[str, object]) -> None:
+        time.sleep(self._seconds)
+        self.records.append(record)
+
+
+def _unformed_runtime(tmp_path: Path, log: _Log) -> NodeRuntime:
+    values = manifest_data()
+    for key in (
+        "participants",
+        "draft_hash",
+        "initial_checkpoint_hash",
+        "tensor_schema",
+    ):
+        del values[key]
+    draft = DraftRunSpec.model_validate(values)
+    return NodeRuntime(
+        transport=InMemoryTransport(network=InMemoryNetwork(), public_key="peer-0"),
+        draft=draft,
+        environment=draft.environment,
+        dataset=draft.dataset,
+        artifact_root=tmp_path,
+        event_sink=log,
+    )
+
+
+def test_runtime_stop_drains_records_queued_on_a_slow_healthy_log(
+    tmp_path: Path,
+) -> None:
+    # Shutdown used to wait 0.2 s for queued records, so a busy but healthy log
+    # could lose the last records a node wrote, node_complete among them.
+    log = _Log(seconds_per_record=0.005)
+
+    async def run() -> None:
+        runtime = _unformed_runtime(tmp_path, log)
+        sink = runtime.event_sink
+        assert sink is not None
+        for index in range(100):
+            sink.append({"event": "transfer_message_sent", "index": index})
+        await runtime.stop()
+        assert runtime.telemetry_delivery_dropped == 0
+
+    asyncio.run(run())
+    assert [record["index"] for record in log.records] == list(range(100))
+
+
+def test_runtime_cleanup_runs_every_step_and_logs_a_failed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _Log()
+    stopped: list[str] = []
+
+    async def stuck_consensus() -> None:
+        raise RuntimeError("consensus barrier stuck")
+
+    async def stop_formation() -> None:
+        stopped.append("formation")
+
+    async def run() -> None:
+        runtime = _unformed_runtime(tmp_path, log)
+        monkeypatch.setattr(runtime, "_stop_consensus", stuck_consensus)
+        monkeypatch.setattr(runtime, "_formation", _StoppableFormation(stop_formation))
+        await runtime._cleanup()  # pyright: ignore[reportPrivateUsage]
+        await runtime.stop()
+
+    asyncio.run(run())
+    assert stopped == ["formation"]
+    [failure] = [r for r in log.records if r["event"] == "cleanup_failed"]
+    assert failure["step"] == "consensus"
+    assert failure["error"] == "RuntimeError: consensus barrier stuck"
+
+
+def test_runtime_cleanup_finishes_before_a_cancellation_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stopped: list[str] = []
+    entered = asyncio.Event()
+
+    async def slow_heartbeats() -> None:
+        entered.set()
+        await asyncio.sleep(10)
+
+    async def stop_formation() -> None:
+        stopped.append("formation")
+
+    async def run() -> None:
+        runtime = _unformed_runtime(tmp_path, _Log())
+        monkeypatch.setattr(runtime, "_stop_heartbeats", slow_heartbeats)
+        monkeypatch.setattr(runtime, "_formation", _StoppableFormation(stop_formation))
+        cleanup = asyncio.create_task(
+            runtime._cleanup()  # pyright: ignore[reportPrivateUsage]
+        )
+        await entered.wait()
+        cleanup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cleanup
+        await runtime.stop()
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
+    assert stopped[0] == "formation"
+
+
+def test_runtime_stop_finishes_shutdown_when_its_caller_is_cancelled(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        runtime = _unformed_runtime(tmp_path, _Log())
+        winding_down = asyncio.Event()
+
+        async def training() -> None:
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                winding_down.set()
+                await asyncio.sleep(10)
+                raise
+
+        task = asyncio.create_task(training())
+        await asyncio.sleep(0)
+        runtime._state = NodeState.RUNNING  # pyright: ignore[reportPrivateUsage]
+        runtime._run_task = task  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+        stopping = asyncio.create_task(runtime.stop())
+        await winding_down.wait()
+        stopping.cancel()
+        # stop used to swallow its own cancellation along with the task's.
+        with pytest.raises(asyncio.CancelledError):
+            await stopping
+        assert runtime.state is NodeState.STOPPED
+        assert task.cancelled()
+
+    asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+
+class _StoppableFormation:
+    def __init__(self, stop: Callable[[], Awaitable[None]]) -> None:
+        self.stop = stop

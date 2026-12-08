@@ -33,10 +33,9 @@ from dromeus.protocol.models import (
     MessageType,
     TransferBegin,
 )
-from dromeus.telemetry.events import EventSink, emit_event
+from dromeus.telemetry.events import EventSink, append_record, emit_event
 from dromeus.telemetry.evidence import (
     TransferMessageSentEvidence,
-    append_evidence,
 )
 from dromeus.transport.envelope_sender import EnvelopeSender
 from dromeus.transport.outbound_scheduler import Priority, SendTiming
@@ -866,7 +865,7 @@ class TransferManager:
             round_id=round_id,
             correlation_id=correlation_id,
         )
-        append_evidence(
+        append_record(
             self._event_sink,
             TransferMessageSentEvidence(
                 run_id=self._sender.run_id,

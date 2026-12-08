@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from pydantic import BaseModel
 from support.paths import REPO_ROOT
 
 from dromeus import cli
+from dromeus.node import Node, RunResult
 from dromeus.cli import (
     ExitCode,
     ProgressDisplay,
@@ -30,7 +32,19 @@ from dromeus.errors import (
     RunError,
     TaskError,
 )
-from dromeus.telemetry.events import JsonlEventSink, emit_event, event_log_path
+from dromeus.telemetry.events import JsonlEventSink, append_record, event_log_path
+from dromeus.telemetry.evidence import (
+    ConsensusObservationEvidence,
+    RoundMetricsEvidence,
+    RunFailedEvidence,
+)
+from dromeus.telemetry.lifecycle import (
+    NodeCompleteRecord,
+    NodeReadyRecord,
+    NodeStartRecord,
+    ResumeStartedRecord,
+    RunResumedRecord,
+)
 from dromeus.telemetry.progress import (
     ConsensusMeasured,
     NodeReady,
@@ -106,6 +120,37 @@ def test_input_errors_print_one_line_without_traceback(
     assert err.startswith("dromeus: invalid node config")
     assert err.count("\n") == 1
     assert "Traceback" not in err
+
+
+@pytest.mark.parametrize("dropped", [0, 3])
+def test_run_says_when_log_records_were_dropped(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    dropped: int,
+) -> None:
+    async def finished(
+        self: Node, task: object, *, data: object, on_progress: object = None
+    ) -> RunResult:
+        return RunResult(
+            run_id="r",
+            manifest_hash="a" * 64,
+            committed_rounds=2,
+            events_dropped=dropped,
+        )
+
+    def loaded(reference: str) -> tuple[object, object]:
+        return object(), object()
+
+    monkeypatch.setattr(cli, "load_task", loaded)
+    monkeypatch.setattr(Node, "run", finished)
+
+    code = main(["run", "--config", str(_node_config(tmp_path)), "--task", "x:y"])
+
+    output = capsys.readouterr()
+    assert code == ExitCode.OK
+    assert output.out.splitlines()[-1].startswith("run r complete: 2 rounds committed")
+    assert ("3 event log record(s) were dropped" in output.err) == bool(dropped)
 
 
 @pytest.mark.parametrize("position", ["before", "after"])
@@ -259,31 +304,82 @@ def test_check_names_what_differs(
     assert "loss_definition_hash" in capsys.readouterr().err
 
 
-def _write_log(output_dir: Path, *, fail: bool) -> None:
+MANIFEST = "a" * 64
+NODE = "peer-0"
+
+
+def _log(output_dir: Path, *records: BaseModel) -> None:
     sink = JsonlEventSink(event_log_path(output_dir))
-    emit_event("node_start", run_id="r", role="initiator", num_rounds=3, sink=sink)
-    emit_event("node_ready", run_id="r", manifest_hash="a" * 64, sink=sink)
-    emit_event(
-        "round_metrics",
+    for record in records:
+        assert append_record(sink, record)
+
+
+def _start() -> NodeStartRecord:
+    return NodeStartRecord(
+        run_id="r", role="initiator", num_rounds=3, pytorch_build="2.13.0"
+    )
+
+
+def _round_record(
+    round_id: int, *, peer_id: str | None, metrics: dict[str, float], seconds: float
+) -> RoundMetricsEvidence:
+    return RoundMetricsEvidence(
         run_id="r",
-        round_id=0,
-        peer_id="b" * 64,
+        manifest_hash=MANIFEST,
+        node_id=NODE,
+        message_id=f"metric-{round_id}",
+        peer_id=peer_id,
+        round_id=round_id,
         local_loss=0.25,
-        evaluation_metrics={"rmse": 0.5},
+        evaluation_metrics=metrics,
         local_compute_seconds=1.0,
-        peer_wait_seconds=0.5,
-        transfer_seconds=0.25,
+        peer_wait_seconds=seconds - 1.0,
+        transfer_seconds=0.0,
         mixing_seconds=0.0,
-        evaluation_seconds=0.25,
-        sink=sink,
+        evaluation_seconds=0.0,
+        retries=0,
     )
-    emit_event(
-        "consensus_observation", run_id="r", round_id=0, normalized_rms=0.01, sink=sink
+
+
+def _complete(committed_rounds: int) -> NodeCompleteRecord:
+    return NodeCompleteRecord(
+        run_id="r",
+        node_id=NODE,
+        manifest_hash=MANIFEST,
+        committed_rounds=committed_rounds,
     )
-    if fail:
-        emit_event("run_failed", run_id="r", round_id=1, error="peer lost", sink=sink)
-    else:
-        emit_event("node_complete", run_id="r", committed_rounds=1, sink=sink)
+
+
+def _write_log(output_dir: Path, *, fail: bool) -> None:
+    _log(
+        output_dir,
+        _start(),
+        NodeReadyRecord(run_id="r", node_id=NODE, manifest_hash=MANIFEST),
+        _round_record(0, peer_id="b" * 64, metrics={"rmse": 0.5}, seconds=2.0),
+        ConsensusObservationEvidence(
+            run_id="r",
+            manifest_hash=MANIFEST,
+            node_id=NODE,
+            message_id="consensus-0",
+            round_id=0,
+            normalized_rms=0.01,
+            absolute_rms_spread=0.02,
+            mean_sketch_norm=2.0,
+            denominator_degenerate=False,
+            sketch_count=4,
+        ),
+        RunFailedEvidence(
+            run_id="r",
+            manifest_hash=MANIFEST,
+            node_id=NODE,
+            message_id="run-failed-1",
+            round_id=1,
+            error_type="PeerRunFailureError",
+            error="peer lost",
+        )
+        if fail
+        else _complete(1),
+    )
 
 
 def test_watch_prints_rounds_and_completion(
@@ -306,21 +402,9 @@ def test_watch_prints_rounds_and_completion(
 def test_watch_shows_a_round_the_node_sat_out(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sink = JsonlEventSink(event_log_path(tmp_path))
-    emit_event(
-        "round_metrics",
-        run_id="r",
-        round_id=4,
-        local_loss=0.25,
-        evaluation_metrics={},
-        local_compute_seconds=1.0,
-        peer_wait_seconds=0.0,
-        transfer_seconds=0.0,
-        mixing_seconds=0.5,
-        evaluation_seconds=0.0,
-        sink=sink,
+    _log(
+        tmp_path, _round_record(4, peer_id=None, metrics={}, seconds=1.5), _complete(5)
     )
-    emit_event("node_complete", run_id="r", committed_rounds=5, sink=sink)
 
     assert main(["watch", "--output-dir", str(tmp_path), "--once"]) == ExitCode.OK
     assert capsys.readouterr().out.splitlines()[0] == (
@@ -345,10 +429,21 @@ def test_watch_follows_a_node_restarted_to_resume(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _write_log(tmp_path, fail=True)
-    sink = JsonlEventSink(event_log_path(tmp_path))
-    emit_event("node_start", run_id="r", role="initiator", num_rounds=3, sink=sink)
-    emit_event("resume_started", run_id="r", incarnation=1, sink=sink)
-    emit_event("run_resumed", run_id="r", round_id=1, sink=sink)
+    _log(
+        tmp_path,
+        _start(),
+        ResumeStartedRecord(
+            run_id="r", node_id=NODE, manifest_hash=MANIFEST, incarnation=1
+        ),
+        RunResumedRecord(
+            run_id="r",
+            node_id=NODE,
+            manifest_hash=MANIFEST,
+            incarnation=1,
+            round_id=1,
+            prepared_kept=False,
+        ),
+    )
 
     code = main(["watch", "--output-dir", str(tmp_path), "--once"])
 
@@ -366,8 +461,7 @@ def test_watch_exits_when_the_node_stopped_without_a_result(
 ) -> None:
     # Found in the quickstart: a node that died without a terminal event left
     # `watch` waiting forever.
-    sink = JsonlEventSink(event_log_path(tmp_path))
-    emit_event("node_start", run_id="r", role="initiator", num_rounds=3, sink=sink)
+    _log(tmp_path, _start())
 
     code = main(["watch", "--output-dir", str(tmp_path)])
 

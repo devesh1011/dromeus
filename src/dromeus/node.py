@@ -52,8 +52,14 @@ from dromeus.runtime import (
 from dromeus.telemetry.events import (
     EventSink,
     JsonlEventSink,
+    append_record,
     emit_event,
     event_log_path,
+)
+from dromeus.telemetry.lifecycle import (
+    NodeCompleteRecord,
+    NodeReadyRecord,
+    NodeStartRecord,
 )
 from dromeus.telemetry.liveness import hold_node_lock
 from dromeus.telemetry.metrics import JsonlMetricsPublisher
@@ -117,6 +123,9 @@ class RunResult:
     run_id: str
     manifest_hash: str
     committed_rounds: int
+    # Event log records lost because the log could not keep up (a stalled
+    # disk); `dromeus watch` and `on_progress` never saw them. Normally 0.
+    events_dropped: int = 0
 
 
 class Node:
@@ -170,6 +179,7 @@ class Node:
             run_id=result.formation.manifest.run_id,
             manifest_hash=result.formation.manifest_hash,
             committed_rounds=result.formation.manifest.num_rounds,
+            events_dropped=result.events_dropped,
         )
 
 
@@ -296,12 +306,13 @@ async def _run_node(
             run_id=result.manifest.run_id,
         )
         await asyncio.to_thread(
-            emit_event,
-            "node_ready",
-            run_id=result.manifest.run_id,
-            manifest_hash=result.manifest_hash,
-            node_id=local_key,
-            sink=event_sink,
+            append_record,
+            event_sink,
+            NodeReadyRecord(
+                run_id=result.manifest.run_id,
+                manifest_hash=result.manifest_hash,
+                node_id=local_key,
+            ),
         )
 
     async def record_complete(result: NodeRunResult) -> None:
@@ -312,13 +323,14 @@ async def _run_node(
             run_id=result.formation.manifest.run_id,
         )
         await asyncio.to_thread(
-            emit_event,
-            "node_complete",
-            run_id=result.formation.manifest.run_id,
-            manifest_hash=result.formation.manifest_hash,
-            node_id=local_key,
-            sink=event_sink,
-            committed_rounds=result.formation.manifest.num_rounds,
+            append_record,
+            event_sink,
+            NodeCompleteRecord(
+                run_id=result.formation.manifest.run_id,
+                manifest_hash=result.formation.manifest_hash,
+                node_id=local_key,
+                committed_rounds=result.formation.manifest.num_rounds,
+            ),
         )
 
     return await runtime.run_to_completion(
@@ -341,13 +353,14 @@ def _prepare_node_start(
     draft = load_draft(config.plan_path)
     config.output_dir.mkdir(parents=True, exist_ok=True)
     event_sink = open_event_log(JsonlEventSink(event_log_path(config.output_dir)))
-    emit_event(
-        "node_start",
-        run_id=draft.run_id,
-        sink=event_sink,
-        role=config.role,
-        num_rounds=draft.num_rounds,
-        pytorch_build=torch.__version__,  # drafts pin the release, not the build
+    append_record(
+        event_sink,
+        NodeStartRecord(
+            run_id=draft.run_id,
+            role=config.role.value,
+            num_rounds=draft.num_rounds,
+            pytorch_build=torch.__version__,
+        ),
     )
     return draft, event_sink
 

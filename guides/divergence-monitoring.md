@@ -139,6 +139,7 @@ mechanisms.
 
 All evidence shares the bounded background queue, including runs without
 detection. Missing evidence can therefore reflect missing sketches or delivery
-loss; it does not mean zero divergence.
+loss; it does not mean zero divergence. `RunResult.events_dropped` counts the
+records a node dropped, and `dromeus run` warns when any were.
 
 The M3 tag preserves the [worker logs](https://github.com/devesh1011/dromeus/tree/v0.3.0/benchmarks/results/m3/audit/training-logs) and the [warning assessment](https://github.com/devesh1011/dromeus/blob/v0.3.0/benchmarks/results/m3/results/warning-detection/assessment.json).

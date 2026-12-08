@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import math
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -55,14 +55,19 @@ from dromeus.telemetry.consensus import (
 )
 from dromeus.telemetry.divergence import DetectorSnapshot
 from dromeus.telemetry.divergence_monitor import DivergenceMonitor
-from dromeus.telemetry.events import BoundedEventSink, EventSink, emit_event
+from dromeus.telemetry.events import (
+    BoundedEventSink,
+    EventSink,
+    append_record,
+    emit_event,
+)
 from dromeus.telemetry.evidence import (
     ConsensusObservationEvidence,
     ConsensusSketchSentEvidence,
     NodeConsensusDistanceEvidence,
     RunFailedEvidence,
-    append_evidence,
 )
+from dromeus.telemetry.lifecycle import RunResumedRecord
 from dromeus.telemetry.metrics import MetricsPublisher
 from dromeus.training.base import WeightTrainer
 from dromeus.training.private_trainer import PrivateTrainer
@@ -204,10 +209,16 @@ class NodeRunResult:
 
     formation: FormationResult
     commits: tuple[RoundCommit, ...]
+    # Event log records lost because the log could not keep up or did not
+    # drain at shutdown; `dromeus watch` and `on_progress` never saw them.
+    events_dropped: int = 0
 
 
 TrainingFactory: TypeAlias = Callable[[FormationResult], TrainingConfig]
 ReadyHook: TypeAlias = Callable[[FormationResult], None | Awaitable[None]]
+# How long shutdown waits for queued event records to reach the log. A healthy
+# disk drains in milliseconds; a stuck one delays shutdown by at most this.
+_EVENT_DRAIN_SECONDS = 2.0
 CompletionHook: TypeAlias = Callable[[NodeRunResult], None | Awaitable[None]]
 
 
@@ -295,6 +306,16 @@ def build_algorithm(
     )
 
 
+async def _cancel_and_wait(task: asyncio.Task[object]) -> None:
+    """Cancel `task` and wait for it to end.
+
+    The task's own outcome belongs to whoever awaits it, so it is not raised
+    here; a cancellation of the caller still propagates.
+    """
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 def _keeps_prepared_round(
     manifest: SealedManifest,
     local_key: str,
@@ -357,7 +378,6 @@ class NodeRuntime:
         dataset: ApplicationTaskContract,
         artifact_root: Path,
         event_sink: EventSink | None = None,
-        training: TrainingConfig | None = None,
         failure: FailureConfig | None = None,
         local_tensor_schema: TensorSchema | None = None,
         private_trainer: PrivateTrainer | None = None,
@@ -397,10 +417,7 @@ class NodeRuntime:
         )
         self._state = NodeState.CREATED
         self._result: FormationResult | None = None
-        if draft.privacy is not None and training is not None:
-            if getattr(training.algorithm, "trainer", None) is not private_trainer:
-                raise ValueError("private runtime configuration changed its trainer")
-        self._training = training
+        self._training: TrainingConfig | None = None
         self._failure = failure
         self._engine: GossipEngine | None = None
         self._consensus_telemetry: LiveConsensusTelemetry | None = None
@@ -424,10 +441,6 @@ class NodeRuntime:
     def divergence_status(self) -> DetectorSnapshot | None:
         """Latest local detector state, independent of warning delivery."""
         return self._divergence_monitor.snapshot if self._divergence_monitor else None
-
-    @property
-    def divergence_dropped(self) -> int:
-        return self._divergence_monitor.dropped if self._divergence_monitor else 0
 
     @property
     def telemetry_delivery_dropped(self) -> int:
@@ -475,10 +488,6 @@ class NodeRuntime:
             raise NodeRuntimeError(
                 "run-to-completion requires pre-run failure persistence"
             )
-        if self._training is not None:
-            raise NodeRuntimeError(
-                "run-to-completion owns post-formation training construction"
-            )
         try:
             if isinstance(formation, InitiatorFormation):
                 result = await self.initiate(
@@ -510,14 +519,16 @@ class NodeRuntime:
                 hook_result = completion_hook(terminal)
                 if inspect.isawaitable(hook_result):
                     await hook_result
-            return terminal
         finally:
             await self.stop()
+        # Counted after stop, which drains the records the hooks just wrote.
+        return replace(terminal, events_dropped=self.telemetry_delivery_dropped)
 
     async def fail_before_run(self, error: BaseException) -> None:
         """Persist and announce a formed node failure before training starts."""
         assert self._result is not None
         run_store, _ = self._failure_dependencies()
+        reason = self._failure_message(error) or "node failed before training"
         persistence_error: Exception | None = None
         try:
             async with self._terminal_lock:
@@ -531,10 +542,7 @@ class NodeRuntime:
                     await asyncio.to_thread(
                         run_store.record_terminal,
                         "failed",
-                        {
-                            "error_type": type(error).__name__,
-                            "error": self._failure_message(error),
-                        },
+                        {"error_type": type(error).__name__, "error": reason},
                     )
                 except Exception as failure:
                     persistence_error = failure
@@ -546,11 +554,7 @@ class NodeRuntime:
                     RunFailure(
                         round_id=0,
                         error_type=type(error).__name__,
-                        reason=(
-                            "private run failed"
-                            if self._draft.privacy is not None
-                            else str(error)[:1024] or "node failed before training"
-                        ),
+                        reason=reason,
                     )
                 )
             except Exception:
@@ -558,7 +562,7 @@ class NodeRuntime:
             try:
                 if self._local_public_key is not None:
                     await asyncio.to_thread(
-                        append_evidence,
+                        append_record,
                         self._event_sink,
                         RunFailedEvidence(
                             run_id=self._result.manifest.run_id,
@@ -567,11 +571,7 @@ class NodeRuntime:
                             message_id="run-failed-0",
                             round_id=0,
                             error_type=type(error).__name__,
-                            error=(
-                                "private run failed"
-                                if self._draft.privacy is not None
-                                else str(error)[:1024] or "node failed before training"
-                            ),
+                            error=reason,
                         ),
                     )
             except Exception:
@@ -648,16 +648,17 @@ class NodeRuntime:
             await self._fail()
             raise
         self._resumed = settled
-        emit_event(
-            "run_resumed",
-            run_id=manifest.run_id,
-            manifest_hash=result.manifest_hash,
-            node_id=local_key,
-            incarnation=settled.incarnation,
-            round_id=settled.committed_round + 1,
-            prepared_round=report.prepared_round,
-            prepared_kept=keep,
-            sink=self._event_sink,
+        append_record(
+            self._event_sink,
+            RunResumedRecord(
+                run_id=manifest.run_id,
+                manifest_hash=result.manifest_hash,
+                node_id=local_key,
+                incarnation=settled.incarnation,
+                round_id=settled.committed_round + 1,
+                prepared_round=report.prepared_round,
+                prepared_kept=keep,
+            ),
         )
         return self._ready(result)
 
@@ -751,7 +752,7 @@ class NodeRuntime:
                     round_id=round_id,
                     sketch=sketch,
                 )
-                append_evidence(
+                append_record(
                     self._event_sink,
                     ConsensusSketchSentEvidence(
                         run_id=formed_result.manifest.run_id,
@@ -854,23 +855,23 @@ class NodeRuntime:
         if self._state is NodeState.STOPPED:
             return
         task = self._run_task
-        if (
-            self._state is NodeState.RUNNING
-            and task is not None
-            and task is not asyncio.current_task()
-        ):
-            task.cancel()
-            try:
-                await task
-            except BaseException:
-                pass
         try:
-            await self._stop_control_monitor()
-            if self._state is not NodeState.CREATED:
-                await self._formation.stop()
+            if (
+                self._state is NodeState.RUNNING
+                and task is not None
+                and task is not asyncio.current_task()
+            ):
+                await _cancel_and_wait(task)
         finally:
-            await self._stop_event_delivery()
-            self._state = NodeState.STOPPED
+            # Shut down even if stop itself is cancelled; the cancellation then
+            # propagates once the node has stopped.
+            try:
+                await self._stop_control_monitor()
+                if self._state is not NodeState.CREATED:
+                    await self._formation.stop()
+            finally:
+                await self._stop_event_delivery()
+                self._state = NodeState.STOPPED
 
     async def _start_formation(self) -> None:
         if self._state is not NodeState.CREATED:
@@ -992,11 +993,7 @@ class NodeRuntime:
         self._control_task = None
         if task is asyncio.current_task():
             return
-        task.cancel()
-        try:
-            await task
-        except BaseException:
-            pass
+        await _cancel_and_wait(task)
 
     async def _stop_metrics(self) -> None:
         if self._training is not None and self._training.metrics_publisher is not None:
@@ -1119,28 +1116,46 @@ class NodeRuntime:
                 pass
 
     async def _cleanup(self) -> None:
-        for cleanup in (
-            self._stop_heartbeats,
-            self._stop_control_monitor,
-            self._stop_consensus,
-            self._stop_divergence,
-            self._stop_metrics,
-            self._formation.stop,
+        """Run every shutdown step even when one fails.
+
+        A failed step is logged as `cleanup_failed`. A cancellation or interrupt
+        that arrives meanwhile is raised again once every step has run.
+        """
+        interrupted: BaseException | None = None
+        for step, cleanup in (
+            ("heartbeats", self._stop_heartbeats),
+            ("control monitor", self._stop_control_monitor),
+            ("consensus", self._stop_consensus),
+            ("divergence", self._stop_divergence),
+            ("metrics", self._stop_metrics),
+            ("formation", self._formation.stop),
         ):
             try:
                 await cleanup()
-            except BaseException:
-                pass
+            except Exception as error:
+                if self._event_sink is not None:
+                    emit_event(
+                        "cleanup_failed",
+                        run_id=self._draft.run_id,
+                        sink=self._event_sink,
+                        step=step,
+                        error=f"{type(error).__name__}: {error}"[:1024],
+                    )
+            except BaseException as error:
+                interrupted = interrupted or error
+        if interrupted is not None:
+            raise interrupted
 
     async def _stop_heartbeats(self) -> None:
         task, self._heartbeats = self._heartbeats, None
         if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            await _cancel_and_wait(task)
 
     async def _stop_event_delivery(self) -> None:
         if self._event_delivery is not None:
-            await asyncio.to_thread(self._event_delivery.stop)
+            await asyncio.to_thread(
+                self._event_delivery.stop, timeout_seconds=_EVENT_DRAIN_SECONDS
+            )
 
     async def _stop_divergence(self) -> None:
         monitor = self._divergence_monitor
@@ -1156,7 +1171,7 @@ class NodeRuntime:
             return
         manifest = self._result.manifest
         await asyncio.to_thread(
-            append_evidence,
+            append_record,
             self._event_sink,
             ConsensusObservationEvidence(
                 run_id=manifest.run_id,
@@ -1173,7 +1188,7 @@ class NodeRuntime:
         )
         for member in distance.member_distances:
             if member.public_key == self._local_public_key:
-                append_evidence(
+                append_record(
                     self._event_sink,
                     NodeConsensusDistanceEvidence(
                         run_id=manifest.run_id,

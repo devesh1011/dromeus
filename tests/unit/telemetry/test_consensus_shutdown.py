@@ -65,6 +65,8 @@ def cleanup_runtime(
     )
     runtime._divergence_monitor = None
     runtime._control_task = None
+    runtime._heartbeats = None
+    runtime._event_sink = None
     runtime._formation = type("Formation", (), {"stop": staticmethod(close)})()
     return cast(NodeRuntime, runtime)
 

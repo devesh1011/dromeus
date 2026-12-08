@@ -192,6 +192,9 @@ def test_warning_delivery_never_stops_four_runtime_nodes(
                 assert state.state == DetectorState.HEALTHY
             if delivery in {"blocked", "failed"}:
                 assert nodes[rank].telemetry_delivery_dropped > 0
+                assert outcome.events_dropped == nodes[rank].telemetry_delivery_dropped
+            else:
+                assert outcome.events_dropped == 0
             if delivery in {"normal", "heterogeneous", "missing"}:
                 assert any(
                     json.loads(line)["event"] == "node_complete"

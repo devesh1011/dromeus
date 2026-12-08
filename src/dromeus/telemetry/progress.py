@@ -3,7 +3,9 @@
 `read_progress` follows the log a node writes under its output_dir and turns the
 few events a live terminal view needs (start, readiness, resume, committed
 rounds, consensus distance, completion or failure) into typed items. Every other
-event is ignored. The CLI only formats these items; the parsing rules live here.
+event is ignored. Each record is validated against the model it was written
+from (`telemetry.lifecycle` or `telemetry.evidence`); a record that does not
+match is skipped. The CLI only formats these items.
 
 `ProgressSink` delivers the same items to a callback while the node runs
 (`Node.run(..., on_progress=...)`), parsed from the very records it writes to
@@ -25,19 +27,27 @@ from io import BufferedReader
 from pathlib import Path
 from queue import SimpleQueue
 from threading import Thread
-from typing import TypeAlias, cast
+from typing import Annotated, TypeAlias, cast
+
+from pydantic import Field, TypeAdapter, ValidationError
 
 from dromeus.errors import ConfigError
 from dromeus.telemetry.events import EventSink
+from dromeus.telemetry.evidence import (
+    ConsensusObservationEvidence,
+    RoundMetricsEvidence,
+    RunFailedEvidence,
+)
+from dromeus.telemetry.lifecycle import (
+    FormationFailedRecord,
+    NodeCompleteRecord,
+    NodeReadyRecord,
+    NodeStartRecord,
+    ResumeStartedRecord,
+    RunResumedRecord,
+)
 
 _CHUNK_BYTES = 64 * 1024
-_ROUND_SECONDS_FIELDS = (
-    "local_compute_seconds",
-    "peer_wait_seconds",
-    "transfer_seconds",
-    "mixing_seconds",
-    "evaluation_seconds",
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,49 +132,77 @@ Progress: TypeAlias = (
 NODE_STOPPED = "the node stopped without logging a result"
 
 
-class _Malformed(Exception):
-    """A record is missing or mistypes a field its progress item needs."""
+_ProgressRecord: TypeAlias = (
+    NodeStartRecord
+    | NodeReadyRecord
+    | ResumeStartedRecord
+    | RunResumedRecord
+    | RoundMetricsEvidence
+    | ConsensusObservationEvidence
+    | NodeCompleteRecord
+    | RunFailedEvidence
+    | FormationFailedRecord
+)
+_PROGRESS_RECORD: TypeAdapter[_ProgressRecord] = TypeAdapter(
+    Annotated[_ProgressRecord, Field(discriminator="event")]
+)
+_PROGRESS_EVENTS = frozenset(
+    {
+        "node_start",
+        "node_ready",
+        "resume_started",
+        "run_resumed",
+        "round_metrics",
+        "consensus_observation",
+        "node_complete",
+        "run_failed",
+        "formation_failed",
+    }
+)
 
 
 def parse_progress(record: Mapping[str, object]) -> Progress | None:
     """Map one decoded log record to a progress item, or None if it is not one."""
-    event = record.get("event")
-    try:
-        if event == "node_start":
-            return NodeStarted(
-                run_id=_str(record, "run_id"),
-                role=_str(record, "role"),
-                num_rounds=_int(record, "num_rounds"),
-            )
-        if event == "node_ready":
-            return NodeReady(
-                run_id=_str(record, "run_id"),
-                manifest_hash=_str(record, "manifest_hash"),
-            )
-        if event == "resume_started":
-            return ResumeStarted(
-                run_id=_str(record, "run_id"),
-                incarnation=_int(record, "incarnation"),
-            )
-        if event == "run_resumed":
-            return RunResumed(round_id=_int(record, "round_id"))
-        if event == "round_metrics":
-            return _round_committed(record)
-        if event == "consensus_observation":
-            return ConsensusMeasured(
-                round_id=_int(record, "round_id"),
-                normalized_rms=_float(record, "normalized_rms"),
-            )
-        if event == "node_complete":
-            return RunCompleted(committed_rounds=_int(record, "committed_rounds"))
-        if event in ("run_failed", "formation_failed"):
-            return RunFailed(
-                error=_str(record, "error"),
-                round_id=_optional_int(record, "round_id"),
-            )
-    except _Malformed:
+    if record.get("event") not in _PROGRESS_EVENTS:
         return None
-    return None
+    try:
+        parsed = _PROGRESS_RECORD.validate_json(json.dumps(record, allow_nan=False))
+    except (TypeError, ValueError, ValidationError):
+        return None
+    match parsed:
+        case NodeStartRecord():
+            return NodeStarted(
+                run_id=parsed.run_id, role=parsed.role, num_rounds=parsed.num_rounds
+            )
+        case NodeReadyRecord():
+            return NodeReady(run_id=parsed.run_id, manifest_hash=parsed.manifest_hash)
+        case ResumeStartedRecord():
+            return ResumeStarted(run_id=parsed.run_id, incarnation=parsed.incarnation)
+        case RunResumedRecord():
+            return RunResumed(round_id=parsed.round_id)
+        case RoundMetricsEvidence():
+            return RoundCommitted(
+                round_id=parsed.round_id,
+                peer_id=parsed.peer_id,
+                local_loss=parsed.local_loss,
+                metrics=dict(parsed.evaluation_metrics),
+                round_seconds=parsed.local_compute_seconds
+                + parsed.peer_wait_seconds
+                + parsed.transfer_seconds
+                + parsed.mixing_seconds
+                + parsed.evaluation_seconds,
+                encoded_bytes=parsed.encoded_artifact_bytes,
+            )
+        case ConsensusObservationEvidence():
+            return ConsensusMeasured(
+                round_id=parsed.round_id, normalized_rms=parsed.normalized_rms
+            )
+        case NodeCompleteRecord():
+            return RunCompleted(committed_rounds=parsed.committed_rounds)
+        case RunFailedEvidence():
+            return RunFailed(error=parsed.error, round_id=parsed.round_id)
+        case FormationFailedRecord():
+            return RunFailed(error=parsed.error, round_id=None)
 
 
 def read_progress(
@@ -308,73 +346,6 @@ def _missing_log(path: Path) -> ConfigError:
         f"node event log not found: {path}; check that output_dir is right "
         "and that the node has started"
     )
-
-
-def _round_committed(record: Mapping[str, object]) -> RoundCommitted:
-    round_seconds = 0.0
-    for key in _ROUND_SECONDS_FIELDS:
-        round_seconds += _float(record, key)
-    return RoundCommitted(
-        round_id=_int(record, "round_id"),
-        peer_id=_optional_str(record, "peer_id"),
-        local_loss=_optional_float(record, "local_loss"),
-        metrics=_metrics(record, "evaluation_metrics"),
-        round_seconds=round_seconds,
-        encoded_bytes=_optional_int(record, "encoded_artifact_bytes"),
-    )
-
-
-def _str(record: Mapping[str, object], key: str) -> str:
-    value = record.get(key)
-    if not isinstance(value, str):
-        raise _Malformed(key)
-    return value
-
-
-def _optional_str(record: Mapping[str, object], key: str) -> str | None:
-    if record.get(key) is None:
-        return None
-    return _str(record, key)
-
-
-def _int(record: Mapping[str, object], key: str) -> int:
-    value = record.get(key)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise _Malformed(key)
-    return value
-
-
-def _float(record: Mapping[str, object], key: str) -> float:
-    value = record.get(key)
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise _Malformed(key)
-    return float(value)
-
-
-def _optional_int(record: Mapping[str, object], key: str) -> int | None:
-    if record.get(key) is None:
-        return None
-    return _int(record, key)
-
-
-def _optional_float(record: Mapping[str, object], key: str) -> float | None:
-    if record.get(key) is None:
-        return None
-    return _float(record, key)
-
-
-def _metrics(record: Mapping[str, object], key: str) -> dict[str, float]:
-    value = record.get(key)
-    if not isinstance(value, dict):
-        raise _Malformed(key)
-    metrics: dict[str, float] = {}
-    for name, number in cast(dict[object, object], value).items():
-        if not isinstance(name, str) or isinstance(number, bool):
-            raise _Malformed(key)
-        if not isinstance(number, int | float):
-            raise _Malformed(key)
-        metrics[name] = float(number)
-    return metrics
 
 
 __all__ = [

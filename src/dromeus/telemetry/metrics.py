@@ -9,12 +9,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Protocol
 
-from dromeus.telemetry.events import EventSink
+from dromeus.telemetry.events import EventSink, append_record
 from dromeus.telemetry.evidence import (
     EvidenceRecord,
     RoundMetricsEvidence,
     RunFailedEvidence,
-    append_evidence,
 )
 
 
@@ -188,7 +187,7 @@ class JsonlMetricsPublisher(MetricsPublisher):
             except TimeoutError:
                 continue
             try:
-                written = await asyncio.to_thread(append_evidence, self._sink, record)
+                written = await asyncio.to_thread(append_record, self._sink, record)
                 if not written:
                     self._dropped += 1
             except Exception:

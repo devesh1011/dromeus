@@ -23,9 +23,18 @@ their formats.
   machine on every author's books, for as many batches as a group trains, and
   scores it on the same holdout once per group round, so a group's scores can be
   compared with a model that saw all the text in one place.
+- `RunResult.events_dropped`: how many records the node dropped from its event
+  log because the log could not keep up. Those records are also missing from
+  `dromeus watch` and `on_progress`. `dromeus run` prints a warning when it is
+  not zero.
 
 ### Changed
 
+- Plan format 8: the plan fields `expected_participant_count`, `round_count`
+  and `local_steps` are now `num_nodes`, `num_rounds` and `steps_per_round`,
+  the names `make_plan` and `dromeus plan` already use. A plan written by an
+  earlier release is rejected with one message; write it again with this
+  release. A run started by an earlier release can't be resumed.
 - `dromeus run` shows progress as it happens instead of only the final line. On
   a terminal, `run` and `dromeus watch` show one progress bar for the rounds,
   with the latest loss and consensus distance, and print other events (the
@@ -35,9 +44,21 @@ their formats.
 - `NodeStarted` carries `num_rounds`, the plan's round count, and the node's
   `node_start` event records it.
 - Errors about the plan say "plan" instead of "draft". An invalid plan file is
-  named and each bad field listed once (`invalid plan plan.yaml: local_steps:
+  named and each bad field listed once (`invalid plan plan.yaml: steps_per_round:
   Field required`), instead of a full validation report that repeated the
   file's contents for every field.
+- A stopping node waits up to 2 seconds, instead of 0.2, for its event log to
+  take the records still queued, so a slow disk no longer loses the last ones,
+  `node_complete` among them.
+- The event log's lifecycle records have one model each, which the node writes
+  and `dromeus watch` and `on_progress` read back. `formation_started`,
+  `formation_completed` and `resume_started` name the logging node `node_id`
+  instead of `peer_id`, as the other records do. A record that does not match
+  its model, such as one written by an earlier release, is skipped.
+- If one part of a node fails to shut down, the node still shuts down the rest
+  and logs `cleanup_failed` with the part and the error. Before, the error was
+  dropped. A cancellation that arrives while the node shuts down is raised once
+  it has finished, instead of being discarded.
 
 ## 0.4.0rc5 (2026-12-07)
 
