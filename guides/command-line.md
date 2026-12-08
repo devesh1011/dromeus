@@ -74,10 +74,19 @@ Runs these checks and prints one line for each, with a fix for anything not OK:
 dromeus run --config node.yaml --task my_training:setup
 ```
 
-Prints one line per progress event as the run goes (the group forming, each
-committed round with its loss and the consensus distance), then the run ID,
-committed rounds and manifest hash when the run completes. The same events go to
-the node's event log; `dromeus watch` follows them from another terminal.
+Shows progress as the run goes, then prints the run ID, committed rounds and
+manifest hash when the run completes. On a terminal, the rounds move one
+progress bar with the latest loss and consensus distance, and other events (the
+group forming, a resume, the result) print as lines above it:
+
+```text
+group formed: manifest 16b481e1029c8c59
+training:  35%|█████▎         | 7/20 [00:00<00:01,  7.73round/s, loss=0.005046, distance=0.0178]
+```
+
+When output goes to a file, it prints one line per event instead, as
+`dromeus watch` does. The same events go to the node's event log, so
+`dromeus watch` can follow a node from another terminal.
 
 If `output_dir` holds an unfinished run of the same plan, `run` resumes it
 instead of forming a new group. After a node fails, restart every node with the
@@ -90,9 +99,10 @@ same command; see
 dromeus watch --output-dir runs/regression/node-0
 ```
 
-Prints one line per event as the node writes it: formation, each committed round
-(loss, public evaluation metrics, round time, peer), each consensus distance, and
-a resume. It waits for the log to appear and stops when the run completes, or
+Shows each event as the node writes it, like `dromeus run`: a progress bar for
+the rounds on a terminal, and otherwise one line per event: formation, each
+committed round (loss, public evaluation metrics, round time, peer), each
+consensus distance, and a resume. It waits for the log to appear and stops when the run completes, or
 fails and the node exits. If the node stops without logging a result (killed, or
 an error before formation), `watch` prints `run failed: the node stopped without
 logging a result` and exits with 5; the node's own output says why. `--once`

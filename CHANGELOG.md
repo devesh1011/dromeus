@@ -26,8 +26,14 @@ their formats.
 
 ### Changed
 
-- `dromeus run` prints each progress event (formation, every committed round,
-  the consensus distance) as it happens, instead of only the final line.
+- `dromeus run` shows progress as it happens instead of only the final line. On
+  a terminal, `run` and `dromeus watch` show one progress bar for the rounds,
+  with the latest loss and consensus distance, and print other events (the
+  group forming, a resume, the result) as lines above it. When output goes to a
+  file, both print one line per event, as `watch` did before.
+- New dependency: `tqdm`, for that progress bar. Only the command line uses it.
+- `NodeStarted` carries `num_rounds`, the plan's round count, and the node's
+  `node_start` event records it.
 
 ## 0.4.0rc5 (2026-12-07)
 

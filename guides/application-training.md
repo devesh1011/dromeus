@@ -130,15 +130,17 @@ dromeus run --config node.yaml --task my_training:setup
 
 To see rounds as they happen, pass `on_progress`. It receives each progress
 event: `RoundCommitted` carries the round number and its loss. For example, a
-tqdm progress bar (`pip install tqdm`):
+tqdm progress bar (tqdm comes with Dromeus):
 
 ```python
 from tqdm import tqdm
 
-bar = tqdm(total=20, unit="round")
+bar = tqdm(unit="round")
 
 def show(event: dromeus.Progress) -> None:
-    if isinstance(event, dromeus.RoundCommitted):
+    if isinstance(event, dromeus.NodeStarted):
+        bar.reset(total=event.num_rounds)  # the plan's number of rounds
+    elif isinstance(event, dromeus.RoundCommitted):
         bar.update(1)
         bar.set_postfix(loss=event.local_loss)
 
@@ -146,8 +148,8 @@ result = asyncio.run(node.run(task(), data=data, on_progress=show))
 ```
 
 The callback runs on a background thread, one event at a time and in order, and
-every event is delivered before `run` returns. `dromeus run` prints the same
-events, one line each.
+every event is delivered before `run` returns. `dromeus run` shows the same
+events: a bar like this one on a terminal, one line each otherwise.
 
 See the [command-line guide](command-line.md) for `doctor`, `watch` and exit codes.
 
