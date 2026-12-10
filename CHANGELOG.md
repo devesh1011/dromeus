@@ -9,6 +9,18 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## 0.4.0rc7 (2026-12-10)
+
+### Fixed
+
+- A node behind a slow uplink, such as a home connection, no longer stops the
+  run with `AXL send failed`. AXL answers a send only after it has written the
+  whole message to the peer, but each send had a fixed 5-second limit, so a
+  1 MiB chunk that took longer counted as failed, and its retries sent the
+  chunk again over the same busy link. A send now also gets the time to upload
+  its message at 32 KiB/s (about 37 seconds for a 1 MiB chunk). Checks for new
+  messages keep the 5-second limit.
+
 ## 0.4.0rc6 (2026-12-08)
 
 ### Added

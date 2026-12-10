@@ -37,6 +37,21 @@ def matches_yggdrasil_sender(public_key: str, bridge_sender: str) -> bool:
 # 3 s, so this bounds a slow bridge, not a wait for messages.
 BRIDGE_TIMEOUT_SECONDS = 5.0
 
+# AXL answers `/send` only after writing the whole message into a new connection
+# to the peer, so a send lasts as long as its upload. A fixed limit failed 1 MiB
+# chunks on a home uplink (up to 9.5 s each, 4 in flight), and a timed-out send
+# keeps going inside AXL, so every retry added a duplicate to the busy link. A
+# send therefore also gets the time to upload its message at this rate: the
+# 256 KiB/s the default plan's transfer lifetime assumes for an artifact, shared
+# by a window of 4 and halved for margin.
+SLOWEST_UPLOAD_BYTES_PER_SECOND = 32 * 1024
+
+
+def send_timeout_seconds(message_bytes: int) -> float:
+    """How long a `/send` may take before the bridge counts as stuck."""
+    return BRIDGE_TIMEOUT_SECONDS + message_bytes / SLOWEST_UPLOAD_BYTES_PER_SECOND
+
+
 # AXL cannot hold `/recv` open until a message arrives, so `recv` polls. Polling
 # flat out, an idle node made about 7,700 calls a second and used most of a CPU
 # core. Pausing between every poll instead tripled message round trips (6.4 ms to
@@ -85,8 +100,15 @@ class _BridgeConnections:
         *,
         body: bytes | None = None,
         headers: dict[str, str] | None = None,
+        timeout: float | None = None,
     ) -> tuple[int, Message, bytes]:
-        """Send one request; raises OSError or http.client.HTTPException."""
+        """Send one request; raises OSError or http.client.HTTPException.
+
+        `timeout` defaults to `BRIDGE_TIMEOUT_SECONDS` and applies to this call
+        only: the connection is shared with later calls on the same thread.
+        """
+        if timeout is None:
+            timeout = BRIDGE_TIMEOUT_SECONDS
         while True:
             connection = cast(
                 http.client.HTTPConnection | None,
@@ -95,9 +117,13 @@ class _BridgeConnections:
             reused = connection is not None
             if connection is None:
                 connection = self._connection_type(
-                    self._host, self._port, timeout=BRIDGE_TIMEOUT_SECONDS
+                    self._host, self._port, timeout=timeout
                 )
                 self._local.connection = connection
+            else:
+                connection.timeout = timeout
+                if connection.sock is not None:
+                    connection.sock.settimeout(timeout)
             try:
                 connection.request(
                     method, self._prefix + path, body=body, headers=headers or {}
@@ -235,6 +261,7 @@ class AXLTransport:
                     "/send",
                     body=payload,
                     headers={"X-Destination-Peer-Id": destination},
+                    timeout=send_timeout_seconds(len(payload)),
                 )
             except (OSError, http.client.HTTPException) as error:
                 # A timed-out send may still have been delivered; a retry is safe

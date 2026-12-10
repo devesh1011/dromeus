@@ -91,11 +91,14 @@ def test_topology_returns_raw_axl_snapshot() -> None:
 class _Bridge(ThreadingHTTPServer):
     """A local stand-in for the AXL bridge that counts TCP connections."""
 
-    def __init__(self, *, delay: float = 0.0, close_idle: bool = False) -> None:
+    def __init__(
+        self, *, delay: float = 0.0, send_delay: float = 0.0, close_idle: bool = False
+    ) -> None:
         self.connections = 0
         self.polls = 0
         self.queued: list[bytes] = []
         self.delay = delay
+        self.send_delay = send_delay
         self.close_idle = close_idle
         super().__init__(("127.0.0.1", 0), _BridgeHandler)
         Thread(target=self.serve_forever, daemon=True).start()
@@ -141,6 +144,8 @@ class _BridgeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers["Content-Length"]))
+        # AXL answers `/send` only once the message is written to the peer.
+        time.sleep(self.bridge.send_delay)
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -236,6 +241,52 @@ def test_bridge_timeouts_are_transport_errors_not_empty_polls(
             asyncio.run(transport.recv(0.1))
         with pytest.raises(TransportError, match="topology"):
             asyncio.run(transport.topology())
+    finally:
+        bridge.shutdown()
+
+
+def test_send_waits_as_long_as_the_message_takes_to_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A slow uplink is not a stuck bridge: the send limit grows with the size."""
+    monkeypatch.setattr("dromeus.transport.axl.BRIDGE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        "dromeus.transport.axl.SLOWEST_UPLOAD_BYTES_PER_SECOND", 1024 * 1024
+    )
+    bridge = _Bridge(send_delay=0.3)
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+        # 512 KiB at the slowest rate gets 0.05 s + 0.5 s.
+        asyncio.run(transport.send("peer", b"x" * 512 * 1024))
+        # A small message still gets little more than the base limit.
+        with pytest.raises(TransportError, match="send"):
+            asyncio.run(transport.send("peer", b"x"))
+    finally:
+        bridge.shutdown()
+
+
+def test_long_send_limit_does_not_carry_over_to_polls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calls share a connection per thread; each call sets its own limit."""
+    monkeypatch.setattr("dromeus.transport.axl.BRIDGE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(
+        "dromeus.transport.axl.SLOWEST_UPLOAD_BYTES_PER_SECOND", 1024 * 1024
+    )
+    bridge = _Bridge(delay=0.3, send_delay=0.3)
+    try:
+        transport = AXLTransport(AXLBridgeConfig(base_url=bridge.url))
+
+        async def send_then_poll() -> None:
+            asyncio.get_running_loop().set_default_executor(
+                ThreadPoolExecutor(max_workers=1)
+            )
+            await transport.send("peer", b"x" * 512 * 1024)
+            with pytest.raises(TransportError, match="recv"):
+                await transport.recv(0.1)
+
+        asyncio.run(send_then_poll())
+        assert bridge.connections == 1  # the poll reused the send's connection
     finally:
         bridge.shutdown()
 
