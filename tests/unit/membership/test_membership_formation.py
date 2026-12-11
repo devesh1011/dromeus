@@ -402,6 +402,56 @@ def test_full_group_forms_inside_the_enrollment_window(tmp_path: Path) -> None:
     assert len({result.manifest_hash for result in results}) == 1
 
 
+@pytest.mark.parametrize("join_timeout_seconds", [None, 5.0])
+def test_group_waits_join_timeout_for_late_participants(
+    tmp_path: Path, join_timeout_seconds: float | None
+) -> None:
+    """People start their nodes by hand once they have the invitation, so a
+    late participant must not make the initiator or an early joiner give up."""
+    manifest, draft = _small_draft()
+    transport = draft.transport.model_copy(update={"transfer_lifetime_seconds": 0.1})
+    draft = draft.model_copy(update={"transport": transport})
+    nodes = _runtimes(tmp_path, manifest, draft, draft.num_nodes)
+    checkpoint = tmp_path / "checkpoint.safetensors"
+    write_checkpoint(checkpoint)
+    invitation = create_invitation(draft=draft, initiator_public_key="peer-0")
+    formation_timeout = max(
+        transport.retry_timeout_seconds * (transport.max_retries + 4),
+        0.1 * draft.num_nodes,
+    )
+
+    async def late_join(node: NodeRuntime) -> FormationResult:
+        await asyncio.sleep(formation_timeout + 0.5)
+        return await node.join(
+            invitation=invitation, join_timeout_seconds=join_timeout_seconds
+        )
+
+    async def scenario() -> list[FormationResult]:
+        initiator = nodes[0].initiate(
+            checkpoint_path=checkpoint,
+            tensor_schema=manifest.tensor_schema,
+            join_timeout_seconds=join_timeout_seconds,
+        )
+        early = nodes[1].join(
+            invitation=invitation, join_timeout_seconds=join_timeout_seconds
+        )
+        late = [late_join(node) for node in nodes[2:]]
+        tasks = [asyncio.ensure_future(step) for step in (initiator, early, *late)]
+        try:
+            return await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    if join_timeout_seconds is None:
+        with pytest.raises(FormationError, match="formation control deadline"):
+            asyncio.run(scenario())
+    else:
+        results = asyncio.run(scenario())
+        assert len({result.manifest_hash for result in results}) == 1
+
+
 class _LosingFirstTransport(InMemoryTransport):
     """Drops the first message of each chosen type to each destination."""
 

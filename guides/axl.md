@@ -31,6 +31,11 @@ identity in memory every time it starts. That's fine for a one-machine trial, bu
 in a real group each node's public key is sealed into the run's manifest, so a
 node must keep the same key for the whole run.
 
+Keep the key and `axl.json` together in their own folder outside your Dromeus
+checkout, such as `~/dromeus-node/axl`, and run the commands below from that
+folder. A `git clean` or a fresh clone of the checkout must not delete the key,
+because it is this node's identity for the whole run.
+
 On Linux:
 
 ```bash
@@ -103,8 +108,15 @@ receive as your node. Dromeus only accepts an `axl_bridge_url` on loopback.
 dromeus-axl -config axl.json
 ```
 
-Keep it running for the whole run. Point the node configuration's
-`axl_bridge_url` at the bridge (`http://127.0.0.1:9002` here), then:
+Keep it running for the whole run. On a server you reach over SSH, start it in
+the background instead, so it keeps running after you log out:
+
+```bash
+nohup dromeus-axl -config axl.json >> axl.log 2>&1 &
+```
+
+Point the node configuration's `axl_bridge_url` at the bridge
+(`http://127.0.0.1:9002` here), then:
 
 ```bash
 dromeus doctor --config node.yaml
@@ -113,6 +125,23 @@ dromeus doctor --config node.yaml
 `doctor` checks that the bridge answers, that it reports this node's public key,
 and how many peer links are up. An outbound-only node reports one link, to its
 bootstrap peer. See the [command-line guide](command-line.md) for its exit codes.
+
+To see the links themselves, ask the bridge for its topology:
+
+```bash
+curl -s http://127.0.0.1:9002/topology
+```
+
+Each entry in `peers` shows the peer's address and public key, and `"up": true`
+once the link works. In `axl.log`, a working outbound link prints
+`Connected outbound:` followed by the bootstrap peer's address. The
+`TCP Listener started on port 7000` line refers to a port inside AXL's own
+network, not on your machine.
+
+A background AXL started from an SSH session or by an AI agent can stop when that
+session ends. Check the link again before you start a node. The bundled build
+runs as a process named `axl`; to stop it, press Ctrl+C in its terminal, or run
+`pkill -f dromeus_axl/bin/axl`.
 
 ## Pinned AXL build
 

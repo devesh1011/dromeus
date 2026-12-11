@@ -31,6 +31,7 @@ from dromeus.protocol.models import MessageType, ResumeMessage
 from dromeus.runtime import (
     FailureConfig,
     FormationRequest,
+    NODE_STOPPED,
     InitiatorFormation,
     NodeRunResult,
     NodeRuntime,
@@ -121,6 +122,28 @@ def _draft() -> DraftRunSpec:
     return DraftRunSpec.model_validate(data)
 
 
+class FailureRecorder:
+    """Stands in for the metrics service; keeps the failures a node logs."""
+
+    def __init__(self) -> None:
+        self.failures: list[tuple[int, str, str]] = []
+        self.rounds = 0
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+    def submit(self, timing: object) -> bool:
+        self.rounds += 1
+        return True
+
+    def submit_failure(self, *, round_id: int, error_type: str, reason: str) -> bool:
+        self.failures.append((round_id, error_type, reason))
+        return True
+
+
 class Group:
     """Five in-memory nodes (an odd group, so one sits out each round)."""
 
@@ -137,6 +160,7 @@ class Group:
         self.checkpoint = root / "initial.safetensors"
         write_checkpoint(self.checkpoint)
         self.starts = 0
+        self.publishers = [FailureRecorder() for _ in range(NODES)]
 
     def store_root(self, index: int) -> Path:
         return self.root / f"node-{index}" / "run-store"
@@ -162,6 +186,7 @@ class Group:
                 load_checkpoint=trainer.load_checkpoint,
                 run_store=stores[index],
                 artifact_root=self.root / f"node-{index}" / f"rounds-{self.starts}",
+                metrics_publisher=self.publishers[index],  # type: ignore[arg-type]
             )
             runtime = NodeRuntime(
                 transport=self.inboxes[index],
@@ -275,11 +300,37 @@ def test_group_resumes_after_a_node_stops(
 
     assert not any(isinstance(outcome, NodeRunResult) for outcome in stopped)
     assert isinstance(stopped[victim], SimulatedCrash)
+    # Every node logs `run_failed`, so `dromeus run` and `watch` print
+    # "run failed" on all of them, including those a peer's failure stopped.
+    for index in range(NODES):
+        if index != victim:
+            assert group.publishers[index].failures, index
 
     assert all(isinstance(outcome, NodeRunResult) for outcome in resumed), resumed
     assert group.final_checksums() == reference_checksums
     for index in range(NODES):
         assert group.store(index).load_state().incarnation == 1
+
+
+def test_a_stopped_node_logs_why_its_run_ended(tmp_path: Path) -> None:
+    group = Group(tmp_path)
+
+    async def stop_mid_run() -> None:
+        run = asyncio.create_task(group.start_fresh())
+        while not all(publisher.rounds for publisher in group.publishers):
+            await asyncio.sleep(0.01)
+        run.cancel()  # what Ctrl-C or SIGTERM does to `dromeus run`
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    asyncio.run(stop_mid_run())
+
+    for publisher in group.publishers:
+        assert publisher.failures, "a stopped node must log run_failed"
+        _, error_type, reason = publisher.failures[-1]
+        assert (error_type, reason) == ("NodeStopped", NODE_STOPPED) or (
+            error_type == "PeerRunFailureError"
+        )
 
 
 def test_resume_refuses_a_completed_run(tmp_path: Path) -> None:

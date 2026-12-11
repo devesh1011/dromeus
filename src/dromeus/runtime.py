@@ -80,6 +80,10 @@ class NodeRuntimeError(RunError):
     """The node runtime lifecycle was used out of order."""
 
 
+# Why a run ended when this node was stopped (Ctrl-C, SIGTERM or `stop()`).
+NODE_STOPPED = "node stopped before the run completed"
+
+
 class PeerRunFailureError(RunError):
     """A sealed peer announced terminal run failure."""
 
@@ -175,6 +179,7 @@ class InitiatorFormation:
     checkpoint_path: Path
     tensor_schema: TensorSchema
     enrollment_expires_at: datetime | None = None
+    join_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,6 +187,7 @@ class ParticipantFormation:
     """Immutable inputs for participant formation."""
 
     invitation: Invitation
+    join_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -494,11 +500,15 @@ class NodeRuntime:
                     checkpoint_path=formation.checkpoint_path,
                     tensor_schema=formation.tensor_schema,
                     enrollment_expires_at=formation.enrollment_expires_at,
+                    join_timeout_seconds=formation.join_timeout_seconds,
                 )
             elif isinstance(formation, ResumeFormation):
                 result = await self.resume(timeout_seconds=formation.timeout_seconds)
             else:
-                result = await self.join(invitation=formation.invitation)
+                result = await self.join(
+                    invitation=formation.invitation,
+                    join_timeout_seconds=formation.join_timeout_seconds,
+                )
 
             try:
                 if manifest_expectation is not None:
@@ -587,6 +597,7 @@ class NodeRuntime:
         checkpoint_path: Path,
         tensor_schema: TensorSchema,
         enrollment_expires_at: datetime | None = None,
+        join_timeout_seconds: float | None = None,
     ) -> FormationResult:
         """Form as initiator using a checkpoint prepared by the local trainer."""
         await self._start_formation()
@@ -595,16 +606,21 @@ class NodeRuntime:
                 checkpoint_path=checkpoint_path,
                 tensor_schema=tensor_schema,
                 enrollment_expires_at=enrollment_expires_at,
+                join_timeout_seconds=join_timeout_seconds,
             )
         except BaseException:
             await self._fail()
             raise
         return self._ready(result)
 
-    async def join(self, *, invitation: Invitation) -> FormationResult:
+    async def join(
+        self, *, invitation: Invitation, join_timeout_seconds: float | None = None
+    ) -> FormationResult:
         await self._start_formation()
         try:
-            result = await self._formation.join(invitation=invitation)
+            result = await self._formation.join(
+                invitation=invitation, join_timeout_seconds=join_timeout_seconds
+            )
         except BaseException:
             await self._fail()
             raise
@@ -838,7 +854,12 @@ class NodeRuntime:
                 initialized, result="failed", error=failure
             )
             if self._remote_failure is not None:
+                self._log_run_failed(
+                    type(self._remote_failure).__name__,
+                    self._failure_message(self._remote_failure),
+                )
                 raise self._remote_failure from error
+            self._log_run_failed("NodeStopped", NODE_STOPPED)
             raise
         except Exception as error:
             self._state = NodeState.FAILED
@@ -1096,6 +1117,19 @@ class NodeRuntime:
                 dropped=telemetry.dropped,
                 sink=self._event_sink,
             )
+
+    def _log_run_failed(self, error_type: str, reason: str) -> None:
+        """Log `run_failed` for a run stopped by a peer's failure or a stop signal.
+
+        The engine logs it only when this node's own round fails, so without
+        this `dromeus run` and `watch` would show no "run failed" line here.
+        """
+        if self._training is None or self._training.metrics_publisher is None:
+            return
+        round_id = 0 if self._engine is None else self._engine.current_round
+        self._training.metrics_publisher.submit_failure(
+            round_id=round_id, error_type=error_type, reason=reason
+        )
 
     async def _record_terminal_failure(
         self, initialized: bool, *, result: str, error: BaseException

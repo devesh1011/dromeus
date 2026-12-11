@@ -9,6 +9,32 @@ Releases before 0.4.0 were research milestones (M1 to M3), kept at their tags
 `v0.1.0`, `v0.2.0` and `v0.3.0`. They have no entries here, and 0.4.0 doesn't read
 their formats.
 
+## 0.4.0rc8 (2026-12-11)
+
+### Changed
+
+- While a group forms, the initiator waits up to its `invitation_timeout_seconds`
+  for each next participant to join, and a joined participant waits as long for
+  the rest. Before, both waited only `transfer_lifetime_seconds` × `num_nodes`,
+  under 2 minutes for a small model's plan, so an initiator often stopped before
+  people had received the invitation and started their nodes.
+
+### Fixed
+
+- Every node now prints `run failed in round N:` when the run fails. A node
+  stopped by a peer's failure printed only the peer's error on stderr, so its
+  log didn't show that the run had ended; it now logs a `run_failed` record
+  naming the peer and the reason, which `dromeus run` and `dromeus watch` print.
+- `dromeus run` stops cleanly on SIGTERM (`kill PID`), as it does on Ctrl-C:
+  the node saves its state, logs a `run_failed` record ("node stopped before the
+  run completed"), prints `dromeus: terminated` and exits with the new exit code
+  143. Before, SIGTERM ended the process at once with no record, and
+  `dromeus watch` could only say the node stopped without logging a result.
+  Ctrl-C now logs the same record.
+- `dromeus doctor` no longer creates `output_dir/run-store/checkpoints`: its
+  resume check only reads. The run store's directories are created when a run
+  first writes to them.
+
 ## 0.4.0rc7 (2026-12-10)
 
 ### Fixed

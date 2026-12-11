@@ -274,13 +274,17 @@ async def _run_node(
             checkpoint_path=checkpoint.path,
             tensor_schema=checkpoint.tensor_schema,
             enrollment_expires_at=expires_at,
+            join_timeout_seconds=config.invitation_timeout_seconds,
         )
     else:
         invitation = await _read_invitation(
             config.invitation_path,
             timeout_seconds=config.invitation_timeout_seconds,
         )
-        formation = ParticipantFormation(invitation=invitation)
+        formation = ParticipantFormation(
+            invitation=invitation,
+            join_timeout_seconds=config.invitation_timeout_seconds,
+        )
 
     run_store_root = failure.run_store.root
 

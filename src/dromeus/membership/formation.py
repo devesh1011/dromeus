@@ -226,8 +226,13 @@ class FormationProtocol:
         checkpoint_path: Path,
         tensor_schema: TensorSchema,
         enrollment_expires_at: datetime | None = None,
+        join_timeout_seconds: float | None = None,
     ) -> FormationResult:
-        """Admit joins until the group is full; refuse joins after enrollment closes."""
+        """Admit joins until the group is full; refuse joins after enrollment closes.
+
+        ``join_timeout_seconds`` extends how long to wait for each next join,
+        since people start their nodes by hand once they have the invitation.
+        """
         local_key = await self._transport.local_public_key()
         append_record(
             self._event_sink,
@@ -244,7 +249,9 @@ class FormationProtocol:
         participant_count = self._draft.num_nodes
         while len(participant_keys) < participant_count:
             envelope = await self._next_join(
-                enrollment_expires_at, joined=len(participant_keys)
+                enrollment_expires_at,
+                joined=len(participant_keys),
+                timeout_seconds=self._enrollment_timeout_seconds(join_timeout_seconds),
             )
             if envelope.message_type is not MessageType.JOIN_REQUEST:
                 continue
@@ -390,7 +397,10 @@ class FormationProtocol:
         self,
         *,
         invitation: Invitation,
+        join_timeout_seconds: float | None = None,
     ) -> FormationResult:
+        """Join the initiator's group; ``join_timeout_seconds`` extends the wait
+        for the rest of the group to join."""
         if (
             invitation.enrollment_expires_at is not None
             and invitation.enrollment_expires_at <= datetime.now(UTC)
@@ -419,7 +429,8 @@ class FormationProtocol:
         accepted = False
         manifest: SealedManifest | None = None
         manifest_hash: Sha256 | None = None
-        deadline = self._deadline()
+        enrollment_timeout = self._enrollment_timeout_seconds(join_timeout_seconds)
+        deadline = time.monotonic() + enrollment_timeout
         while manifest is None:
             envelope = await self._poll_control(deadline)
             if envelope is None:
@@ -434,7 +445,8 @@ class FormationProtocol:
                 )
                 if join.draft_hash == invitation.draft_hash and not accepted:
                     accepted = True
-                    deadline = self._deadline()  # now wait for the group to fill
+                    # Now wait for the group to fill.
+                    deadline = time.monotonic() + enrollment_timeout
                 continue
             if envelope.message_type is not MessageType.MANIFEST_SEALED:
                 continue
@@ -822,12 +834,19 @@ class FormationProtocol:
         except TimeoutError as error:
             self._fail_formation("formation control deadline exceeded", error)
 
+    def _enrollment_timeout_seconds(self, join_timeout_seconds: float | None) -> float:
+        return max(self._formation_timeout_seconds, join_timeout_seconds or 0.0)
+
     async def _next_join(
-        self, enrollment_expires_at: datetime | None, *, joined: int
+        self,
+        enrollment_expires_at: datetime | None,
+        *,
+        joined: int,
+        timeout_seconds: float,
     ) -> Envelope:
         """Next control message while enrolling; fail once enrollment has closed."""
         if enrollment_expires_at is None:
-            return await self._next_control()
+            return await self._next_control(timeout_seconds)
         remaining = (enrollment_expires_at - datetime.now(UTC)).total_seconds()
         closed = (
             f"joining closed at {enrollment_expires_at.isoformat()} with "
@@ -835,8 +854,8 @@ class FormationProtocol:
         )
         if remaining <= 0:
             self._fail_formation(closed)
-        if remaining >= self._formation_timeout_seconds:
-            return await self._next_control()
+        if remaining >= timeout_seconds:
+            return await self._next_control(timeout_seconds)
         try:
             return await self._receiver.receive(
                 MessageChannel.CONTROL, timeout_seconds=remaining

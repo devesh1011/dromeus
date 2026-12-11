@@ -18,13 +18,20 @@ plan_path: /path/to/plan.yaml
 axl_bridge_url: http://127.0.0.1:9002 # this machine's AXL bridge, loopback only
 output_dir: runs/regression/node-0    # checkpoints, logs and run state
 invitation_path: runs/regression/invitation.json
-invitation_timeout_seconds: 300       # how long to wait for the invitation, or for the group on resume
+invitation_timeout_seconds: 300       # how long to wait for the invitation, for the group to join, or for the group on resume
 join_window_seconds: 900              # initiator only, optional: when joining closes
 ```
 
+Relative paths are relative to the directory you start the node from, not to the
+folder that holds `node.yaml`.
+
 The initiator writes the invitation to `invitation_path`. Copy that file to the
 same path on every participant; participants wait up to
-`invitation_timeout_seconds` for it. The AXL bridge must already be running and
+`invitation_timeout_seconds` for it. While the group forms, the initiator waits
+up to `invitation_timeout_seconds` for each next participant to join, and a
+participant that has joined waits as long for the rest, so people can start
+their nodes by hand as the invitation reaches them. Set it to `1800` to allow
+30 minutes. The AXL bridge must already be running and
 connected to the group's peers. On Linux (x86_64, aarch64) and Apple-silicon
 macOS, `pip install dromeus` also installs the pinned AXL build as the
 `dromeus-axl` command (`dromeus-axl -config axl.json`); elsewhere, build AXL at
@@ -36,7 +43,8 @@ the initiator writes it. Participants refuse an expired invitation, and the
 initiator stops with a `FormationError` if the group isn't complete when the window
 closes, so a stale invitation can't start a run late. Expiry compares wall clocks
 across machines: keep every node's clock NTP-synchronized. Without the setting,
-invitations don't expire and formation is bounded only by its control deadline.
+invitations don't expire, and the group must fill as described above and in
+[Deadlines](#deadlines).
 
 `output_dir` holds the run's state. Keep it after a failure: restarting the node
 with the same configuration resumes the run from there (see
@@ -72,4 +80,19 @@ matched by release, so `2.13.0` on macOS, `2.13.0+cpu` on Linux and `2.13.0+cu13
 on a CUDA machine can share one group; each node logs its exact build in its
 `node_start` event.
 
-The plan uses manifest version 7, the only version this release accepts.
+### Deadlines
+
+The plan's `transport.transfer_lifetime_seconds` also sets two deadlines:
+
+- A pair must finish swapping its updates within `transfer_lifetime_seconds` or
+  `retry_timeout_seconds` × (`max_retries` + 4), whichever is longer, plus
+  `retry_timeout_seconds`, or the run fails with `pair round deadline exceeded`.
+  For the GPT example's plan that is 176 s.
+- While a group forms, each next participant must join within
+  `transfer_lifetime_seconds` × `num_nodes` or the node's
+  `invitation_timeout_seconds`, whichever is longer, or formation fails with
+  `formation control deadline exceeded`. For the GPT example with 8 nodes the
+  plan's part is about 23 minutes; for small models it is under 2 minutes, so
+  `invitation_timeout_seconds` (300 s by default) decides.
+
+The plan uses manifest version 8, the only version this release accepts.

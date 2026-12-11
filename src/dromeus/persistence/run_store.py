@@ -46,9 +46,9 @@ class RunStore:
     def __init__(self, root: Path) -> None:
         self._restricted = False
         self._root = root
+        # Directories are created on the first write, so opening a store only to
+        # read it (as `dromeus doctor` does) leaves no trace on disk.
         self._checkpoint_root = root / "checkpoints"
-        self._root.mkdir(parents=True, exist_ok=True)
-        self._checkpoint_root.mkdir(parents=True, exist_ok=True)
         self._manifest_path = root / "manifest.json"
         self._state_path = root / "state.json"
         self._lock = RLock()
@@ -60,6 +60,7 @@ class RunStore:
     def initialize(self, manifest: SealedManifest) -> Sha256:
         """Write the sealed manifest once and initialize current archive state."""
         with self._lock:
+            self._create_directories()
             if manifest.privacy is not None:
                 if self._root.is_symlink() or self._checkpoint_root.is_symlink():
                     raise RunStoreError(
@@ -324,6 +325,7 @@ class RunStore:
             target = self._root / _INITIAL_CHECKPOINT
             if target.is_file() and file_sha256(target) == sha256:
                 return
+            self._create_directories()
             temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
             try:
                 shutil.copyfile(source, temporary)
@@ -358,6 +360,10 @@ class RunStore:
                 return None if checkpoint is None else checkpoint.load_tensors()
             except RunArchiveError as error:
                 raise RunStoreError(str(error)) from error
+
+    def _create_directories(self) -> None:
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._checkpoint_root.mkdir(parents=True, exist_ok=True)
 
     def _writable_state(self) -> ArchiveState:
         return self.load_state()

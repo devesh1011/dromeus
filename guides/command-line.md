@@ -88,10 +88,36 @@ When output goes to a file, it prints one line per event instead, as
 `dromeus watch` does. The same events go to the node's event log, so
 `dromeus watch` can follow a node from another terminal.
 
+If the run fails, `run` exits with 5. Every node prints `run failed in round N:`
+and the reason, then the same error as one line on stderr. A node whose own
+round failed names the reason; the others name the peer that failed:
+
+```text
+run failed in round 0: pair round deadline exceeded
+```
+
+```text
+run failed in round 0: peer 68288ff26a25c14a40e022e16651dd41df8574a31734aa00745769f1e922849a failed at round 0: PairCommitError: pair round deadline exceeded
+dromeus: peer 68288ff26a25c14a40e022e16651dd41df8574a31734aa00745769f1e922849a failed at round 0: PairCommitError: pair round deadline exceeded
+```
+
 If `output_dir` holds an unfinished run of the same plan, `run` resumes it
 instead of forming a new group. After a node fails, restart every node with the
 same command; see
-[If a node fails](application-training.md#if-a-node-fails).
+[If a node fails](application-training.md#if-a-node-fails). A resumed node
+prints:
+
+```text
+node started: run w7-live-3 as participant
+resuming run w7-live-3 (restart 1): waiting for every member to restart
+group resumed: continuing from round 1
+group formed: manifest cf4e10a8de733eba
+```
+
+To stop a node that runs in the background, send it SIGTERM with `kill PID`;
+Ctrl-C stops one in a terminal. Either way the node saves its state, logs
+`run failed: node stopped before the run completed`, and exits with 143
+(SIGTERM) or 130 (Ctrl-C). Stopping any node stops the whole group.
 
 ## `dromeus watch`
 
@@ -128,3 +154,4 @@ Errors print as one line on stderr. Add `--debug` for the full traceback.
 | 5 | The run failed after formation (`RunError`); also `watch` when the run failed |
 | 6 | `doctor` found a failing check |
 | 130 | Interrupted with Ctrl-C |
+| 143 | Stopped with SIGTERM (`kill PID`) |

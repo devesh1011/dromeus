@@ -62,34 +62,28 @@ record evaluation metrics, timing, and transfer behavior.
 
 ## Get started
 
-Use Python 3.11 or newer and `uv`. Install from the source checkout:
+Use Python 3.11 or newer. Make a folder for your project and install Dromeus
+from PyPI into a virtual environment there; your task module, plan and
+`node.yaml` live in that folder:
 
 ```bash
-git clone --depth 1 https://github.com/devesh1011/dromeus.git
-cd dromeus
-./scripts/bootstrap
+mkdir my-project && cd my-project
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install "dromeus==0.4.0rc8"   # add [privacy] for private training
 ```
 
-On Linux, the checkout installs PyTorch's CPU build. To train on an NVIDIA GPU,
-replace it with a CUDA build of the same release (here CUDA 12.6) and keep using
-the activated environment, since `uv sync` or `uv run` would put the CPU build
-back:
+Every node in a group needs the PyTorch release the plan records; a fresh PyPI
+install takes the newest one, so install the plan's with `uv pip install "torch==X.Y.Z"`
+if they differ. On Linux without an NVIDIA GPU, install the CPU build first with
+`uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-```bash
-source .venv/bin/activate
-uv pip install "torch==$(python -c 'import torch; print(torch.__version__.split("+")[0])')+cu126" \
-  --index-url https://download.pytorch.org/whl/cu126
-```
+The example tasks aren't in the package; the guides download them from the
+release.
 
-Or install the pre-release from PyPI, in a virtual environment or an activated
-conda environment:
-
-```bash
-pip install --pre dromeus            # add [privacy] for private training
-```
-
-To see a run first, the [quickstart](https://github.com/devesh1011/dromeus/blob/main/guides/quickstart.md)
-trains four nodes on one machine in a few minutes. The
+The [Quickstart](https://dromeus.mintlify.site/quickstart) trains one model
+with a group of four machines. To check your installation alone first,
+[try it on one machine](https://github.com/devesh1011/dromeus/blob/main/guides/quickstart.md):
+four nodes in about five minutes. The
 [training guide](https://github.com/devesh1011/dromeus/blob/main/guides/application-training.md)
 covers the three steps with a complete regression example:
 

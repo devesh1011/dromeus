@@ -16,6 +16,12 @@ You write three things:
 The [example](../examples/custom_training.py) is a complete regression task in
 about 120 lines. Everything below imports only from `dromeus`.
 
+Write your task in your own project folder, with Dromeus installed from PyPI
+(`uv pip install "dromeus==0.4.0rc8"`), not inside a checkout of this repository. The
+`dromeus` command imports your task module from the folder you run it in. Every
+node needs the same task file and the PyTorch release the plan records, which a
+fresh PyPI install may not match: install it with `uv pip install "torch==X.Y.Z"`.
+
 ## Define the task
 
 ```python
@@ -161,6 +167,19 @@ when the run completes, or raises a `DromeusError` subclass. If a node fails,
 restart every node with the same command to continue (see
 [If a node fails](#if-a-node-fails)).
 
+Start every node soon after the initiator. The initiator waits up to
+`invitation_timeout_seconds` (300 s by default) for each next participant to
+join, and a participant that has joined waits as long for the rest; for a large
+model the plan may allow longer (see
+[Deadlines](configuration.md#deadlines)). To give people time to receive the
+invitation and start their nodes, set `invitation_timeout_seconds: 1800` on
+every node. If time runs out, the nodes stop with `FormationError: formation
+control deadline exceeded`; start them all again.
+
+Keep every machine awake and online until the run completes: one stopped node
+stops the whole group. On a Mac, put `caffeinate -i` in front of the command and
+keep the lid open.
+
 ## What happens in a round
 
 Your optimizer performs `steps_per_round` steps on the node's own batches. Dromeus then
@@ -184,6 +203,15 @@ error), the run stops on every node: the others notice within a few transport
 retries and stop with a `RunError` (`dromeus run` exits with 5). Each node keeps
 its last committed round in its `output_dir`, so little is lost.
 
+Every node prints `run failed in round N:` and the reason. A node whose own
+round failed gives the reason, such as `pair round deadline exceeded`; the others
+name the peer that failed, such as `peer 68288ff2… failed at round 0:
+PairCommitError: pair round deadline exceeded`. A pair round fails when the two
+nodes don't finish swapping their updates within the deadline the plan's
+[transport limits](configuration.md#deadlines) set (176 s for the GPT example's
+plan), usually because one of them uploads slowly, such as a home connection on
+Wi-Fi.
+
 To continue, restart **every** node with the same command and the same
 `node.yaml`:
 
@@ -201,8 +229,12 @@ themselves. `Node.run` then returns as for an uninterrupted run, and
 `committed_rounds` counts every round of the run.
 
 `dromeus watch` shows `resuming run ...: waiting for every member to restart`,
-then `group resumed: continuing from round k`. Before restarting, `dromeus
-doctor` reports under `resume` what the node will do.
+then `group resumed: continuing from round k` and `group formed: manifest ...`.
+Before restarting, `dromeus doctor` reports under `resume` what the node will do.
+
+If you send a node's output to a file, such as `> run.log`, the restart replaces
+that file. Copy it first, or append with `>> run.log`. The event log in
+`output_dir` keeps every attempt either way.
 
 - Every member must restart; a group can't yet continue without the failed node.
   If a member doesn't restart in time, the others stop with a `FormationError`

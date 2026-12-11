@@ -190,9 +190,7 @@ def test_healthy_participant_passes_every_check(
     assert _checks(findings) == PARTICIPANT_CHECKS
     assert all(finding.status is Status.OK for finding in findings)
     assert all(finding.fix is None for finding in findings)
-    assert (
-        "run diag-001: 4 participants, 2 rounds" in _finding(findings, "plan").detail
-    )
+    assert "run diag-001: 4 participants, 2 rounds" in _finding(findings, "plan").detail
     assert _finding(findings, "peers").detail == "connected to 1 peer(s)"
 
 
@@ -522,6 +520,8 @@ def test_fresh_output_dir_starts_a_new_run(
 
     assert resume.status is Status.OK
     assert resume.detail == "no earlier run; starts a new run"
+    # doctor only looks: checking a fresh output_dir creates nothing in it.
+    assert not (tmp_path / "run").exists()
 
 
 def test_completed_run_in_output_dir_fails_the_resume_check(

@@ -77,6 +77,7 @@ class LifecycleRuntime(NodeRuntime):
         checkpoint_path: Path,
         tensor_schema: TensorSchema,
         enrollment_expires_at: datetime | None = None,
+        join_timeout_seconds: float | None = None,
     ) -> FormationResult:
         self.events.append("initiate")
         return self.result

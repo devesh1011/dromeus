@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -91,6 +93,7 @@ def test_exit_code_values_are_stable() -> None:
         "RUN_FAILED": 5,
         "NOT_READY": 6,
         "INTERRUPTED": 130,
+        "TERMINATED": 143,
     }
 
 
@@ -151,6 +154,40 @@ def test_run_says_when_log_records_were_dropped(
     assert code == ExitCode.OK
     assert output.out.splitlines()[-1].startswith("run r complete: 2 rounds committed")
     assert ("3 event log record(s) were dropped" in output.err) == bool(dropped)
+
+
+def test_run_stops_cleanly_on_sigterm(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[bool] = []
+
+    async def training(
+        self: Node, task: object, *, data: object, on_progress: object = None
+    ) -> RunResult:
+        asyncio.get_running_loop().call_later(
+            0.05, os.kill, os.getpid(), signal.SIGTERM
+        )
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.append(True)  # the node's own shutdown runs, as on Ctrl-C
+            raise
+        raise AssertionError("SIGTERM did not stop the node")
+
+    def loaded(reference: str) -> tuple[object, object]:
+        return object(), object()
+
+    monkeypatch.setattr(cli, "load_task", loaded)
+    monkeypatch.setattr(Node, "run", training)
+
+    code = main(["run", "--config", str(_node_config(tmp_path)), "--task", "x:y"])
+
+    assert code == ExitCode.TERMINATED
+    assert stopped == [True]
+    assert capsys.readouterr().err == "dromeus: terminated\n"
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
 
 
 @pytest.mark.parametrize("position", ["before", "after"])

@@ -11,12 +11,13 @@ import argparse
 import asyncio
 import importlib
 import os
+import signal
 import sys
 import traceback
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Coroutine, Sequence
 from enum import IntEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Never, TextIO, cast
+from typing import TYPE_CHECKING, Never, TextIO, TypeVar, cast
 
 from dromeus.errors import (
     ConfigError,
@@ -34,6 +35,8 @@ if TYPE_CHECKING:
     from dromeus.application import LocalData
     from dromeus.telemetry.progress import Progress
     from dromeus.training.task import TrainingTask
+
+_T = TypeVar("_T")
 
 
 class ExitCode(IntEnum):
@@ -54,6 +57,12 @@ class ExitCode(IntEnum):
     """`dromeus doctor` found at least one failing check."""
     INTERRUPTED = 130
     """Stopped with Ctrl-C."""
+    TERMINATED = 143
+    """Stopped with SIGTERM, as `kill PID` sends."""
+
+
+class Terminated(Exception):
+    """`dromeus run` received SIGTERM and stopped the node cleanly."""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -66,6 +75,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         _print_error("interrupted")
         return ExitCode.INTERRUPTED
+    except Terminated:
+        _print_error("terminated")
+        return ExitCode.TERMINATED
     except Exception as error:
         if debug:
             traceback.print_exc()
@@ -195,9 +207,8 @@ def _run(args: argparse.Namespace) -> ExitCode:
         )
     display = ProgressDisplay()
     try:
-        result = asyncio.run(
-            Node(config).run(task, data=data, on_progress=display.show)
-        )
+        node_run = Node(config).run(task, data=data, on_progress=display.show)
+        result = asyncio.run(_stop_on_sigterm(node_run))
     finally:
         display.close()
     print(
@@ -211,6 +222,36 @@ def _run(args: argparse.Namespace) -> ExitCode:
             file=sys.stderr,
         )
     return ExitCode.OK
+
+
+async def _stop_on_sigterm(coroutine: Coroutine[object, object, _T]) -> _T:
+    """Await `coroutine`; on SIGTERM cancel it, as Ctrl-C does, and raise `Terminated`.
+
+    Without this SIGTERM ends the process at once: the node logs no `run_failed`
+    record and `watch` can only say it stopped without logging a result.
+    """
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    assert task is not None
+    terminated = False
+
+    def terminate() -> None:
+        nonlocal terminated
+        terminated = True
+        task.cancel()
+
+    try:
+        loop.add_signal_handler(signal.SIGTERM, terminate)
+    except (NotImplementedError, RuntimeError):  # Windows, or not the main thread
+        return await coroutine
+    try:
+        return await coroutine
+    except asyncio.CancelledError:
+        if terminated:
+            raise Terminated from None
+        raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
 
 
 def _check(args: argparse.Namespace) -> ExitCode:

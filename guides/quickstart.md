@@ -1,28 +1,41 @@
-# Quickstart: four nodes on one machine
+# Try Dromeus on one machine
 
 Train the [example regression task](../examples/custom_training.py) with four
-Dromeus nodes, each beside its own AXL node, on one computer. It takes a few
-minutes and needs no network setup. A test runs these exact commands, so they
-stay correct.
+Dromeus nodes, each beside its own AXL node, on one computer. It takes about five
+minutes and needs no network setup, so it checks your installation before you
+train with other people. A test runs these exact commands, so they stay correct.
+To train with a group of machines, follow the
+[Quickstart](https://dromeus.mintlify.site/quickstart).
 
-You need Linux (x86_64 or aarch64) or macOS on Apple silicon, Git, and
+You need Linux (x86_64 or aarch64) or macOS on Apple silicon, and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). On these
 platforms Dromeus installs a pinned AXL build, so you don't need Go.
 
-## 1. Install
+## 1. Install Dromeus and get the example files
+
+Make a folder for the trial, install Dromeus there, and download the example
+task, its data script and the four nodes' settings from the release:
 
 ```bash
-git clone --depth 1 https://github.com/devesh1011/dromeus.git
-cd dromeus
-./scripts/bootstrap
+mkdir dromeus-trial
+cd dromeus-trial
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install "dromeus==0.4.0rc8"
+base=https://raw.githubusercontent.com/devesh1011/dromeus/v0.4.0rc8/examples
+mkdir -p examples/quickstart
+for f in __init__.py custom_training.py quickstart/make_data.py \
+  quickstart/axl-{0,1,2,3}.json quickstart/node-{0,1,2,3}.yaml; do
+  curl -fsSL "$base/$f" -o "examples/$f"
+done
 ```
 
-Run the remaining steps from the `dromeus` directory, in one terminal.
+Run the remaining steps from the `dromeus-trial` folder, in one terminal. Delete
+the folder when you're done.
 
 ## 2. Write the data and the shared plan
 
 ```bash
-source .venv/bin/activate
 python examples/quickstart/make_data.py runs/quickstart
 dromeus plan runs/quickstart/plan.yaml --task examples.custom_training:task \
   --run-id quickstart --num-nodes 4 --num-rounds 20 --steps-per-round 10
